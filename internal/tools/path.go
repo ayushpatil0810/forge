@@ -1,6 +1,7 @@
 package tools
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -384,6 +385,29 @@ func IsProtectedPath(p string) bool {
 // the credential-only helper now use the same rules as the policy floor.
 func IsCredentialPath(p string) bool {
 	return IsProtectedPath(p)
+}
+
+// CheckpointFile accepts regular, single-link files and missing paths inside the workspace.
+func CheckpointFile(root, name string) (os.FileInfo, bool, error) {
+	if !filepath.IsLocal(name) || IsProtectedPath(name) {
+		return nil, false, nil
+	}
+	r, err := resolvePath(root, filepath.Join(root, name))
+	if errors.Is(err, os.ErrPermission) {
+		return nil, false, err
+	}
+	if err != nil || r.Traversed || IsProtectedPath(r.Path) {
+		return nil, false, nil
+	}
+	info, err := os.Lstat(r.Path)
+	if os.IsNotExist(err) {
+		return nil, true, nil
+	}
+	if err != nil || !info.Mode().IsRegular() || isLink(info, r.Path) {
+		return nil, false, err
+	}
+	_, links, err := statIdentity(r.Path)
+	return info, links == 1, err
 }
 
 // protectedPath classifies the requested name, the resolved name, and — when the

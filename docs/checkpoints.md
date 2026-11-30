@@ -41,7 +41,7 @@ Every Git plumbing command invoked by the checkpointer explicitly isolates its e
 
 ### Minimum Git Version & Graceful Degradation
 - **Recommended**: Git $\ge 2.32$ (introduced `GIT_CONFIG_GLOBAL` support).
-- **Graceful Degradation**: On hosts with Git $< 2.32$ where `GIT_CONFIG_GLOBAL` is ignored, the explicit `-c` flags, `GIT_CONFIG_NOSYSTEM=1`, and explicit environment variables ensure hostile global configurations (failing hooks, `gpgsign=true`, missing user identity) never break shadow checkpoint operations. Verified in `internal/checkpoint/hostile_config_test.go`.
+- **Older Git**: Forge disables checkpoints when it detects Git older than 2.32. Tools that require a checkpoint report the error before running.
 
 ---
 
@@ -49,7 +49,7 @@ Every Git plumbing command invoked by the checkpointer explicitly isolates its e
 
 ### Secret Exclusion (`info/exclude`)
 
-When a shadow repository is initialized, Forge populates its `.git/info/exclude` file with strict exclusion rules so sensitive tokens and keys are never indexed:
+When a shadow repository is initialized, Forge writes patterns for recognized credential paths to its `info/exclude` file:
 
 ```
 .git/
@@ -64,6 +64,8 @@ id_rsa*
 credentials
 ```
 
+Before staging, Forge also applies the shared protected-path rules and excludes symlinks, junctions, and hardlinked files.
+
 ### File Size Limit (10MB Cap)
 
 To avoid performance degradation when workspaces contain large binaries, build outputs, or datasets, Forge skips files exceeding 10MB during snapshot collection.
@@ -73,7 +75,7 @@ To avoid performance degradation when workspaces contain large binaries, build o
 ## 3. Lazy Triggering & Lifecycle
 
 1. **Lazy Snapshots**: Checkpoints are not created on every agent turn. Instead, Forge activates the checkpoint manager lazily **immediately before the first mutating tool executes** (`write_file`, `edit_file`, or mutating `bash` commands). Turns consisting solely of read operations (`read_file`, `list_dir`, `grep`, `glob`) create zero checkpoints and incur zero overhead.
-2. **Pre-Restore Safety Checkpoint**: When restoring to an earlier checkpoint (via `/undo` or `/restore <id>`), Forge first takes a snapshot of the current workspace state before checking out files. This ensures that no unsaved developer edits are permanently lost.
+2. **Pre-Restore Safety Checkpoint**: Forge blocks a tool that requires a checkpoint when snapshot creation fails. Before `/undo` or `/restore <id>`, Forge also snapshots the current workspace and refuses to overwrite an existing file that the snapshot excluded. Restore `refs/forge/pre-restore` to recover the most recent pre-restore snapshot.
 3. **Retention & Pruning**: Forge retains the last 50 checkpoints per workspace, automatically pruning older commits to prevent unbounded disk growth.
 
 ---

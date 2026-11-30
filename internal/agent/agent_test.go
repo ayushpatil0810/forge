@@ -3,6 +3,7 @@ package agent_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -431,11 +432,15 @@ func TestSessionModeSwitching(t *testing.T) {
 }
 
 type mockCheckpointer struct {
-	createCalls []string
+	createCalls    []string
+	createFailures int
 }
 
 func (m *mockCheckpointer) Create(ctx context.Context, message string) (agent.CheckpointInfo, error) {
 	m.createCalls = append(m.createCalls, message)
+	if len(m.createCalls) <= m.createFailures {
+		return agent.CheckpointInfo{}, errors.New("snapshot unavailable")
+	}
 	return agent.CheckpointInfo{
 		ID:        "chk_12345",
 		Message:   message,
@@ -499,6 +504,40 @@ func TestLazyCheckpointTriggering(t *testing.T) {
 	}
 	if checkpointEvents != 1 {
 		t.Fatalf("expected exactly 1 EventCheckpointCreated event, got %d", checkpointEvents)
+	}
+}
+
+func TestCheckpointFailureBlocksMutationAndAllowsRetry(t *testing.T) {
+	ws := t.TempDir()
+	chk := &mockCheckpointer{createFailures: 1}
+	s := agent.NewLocal(agent.Config{
+		Provider: mock.New(mock.Turn{
+			mock.ToolUse("first", "write_file", map[string]any{"path": "first.txt", "content": "first"}),
+			mock.ToolUse("second", "write_file", map[string]any{"path": "second.txt", "content": "second"}),
+		}, mock.Turn{mock.Text("done")}),
+		Tools:        tools.DefaultTools(ws, tools.DetectShell("")),
+		Checkpointer: chk,
+		Policy:       permission.Policy{Mode: permission.ModeAcceptEdits},
+	})
+	defer s.Close()
+	if err := s.Send(t.Context(), "write two files"); err != nil {
+		t.Fatal(err)
+	}
+	if got := next(t, s, agent.EventToolFinished).ToolDone; got.Status != agent.ToolError {
+		t.Fatalf("first write status = %v, want error", got.Status)
+	}
+	if got := next(t, s, agent.EventToolFinished).ToolDone; got.Status != agent.ToolOK {
+		t.Fatalf("second write status = %v, want success", got.Status)
+	}
+	next(t, s, agent.EventDone)
+	if _, err := os.Stat(filepath.Join(ws, "first.txt")); !os.IsNotExist(err) {
+		t.Fatalf("first write changed the workspace: %v", err)
+	}
+	if got, err := os.ReadFile(filepath.Join(ws, "second.txt")); err != nil || string(got) != "second" {
+		t.Fatalf("second write = %q, %v", got, err)
+	}
+	if len(chk.createCalls) != 2 {
+		t.Fatalf("checkpoint attempts = %d, want 2", len(chk.createCalls))
 	}
 }
 
