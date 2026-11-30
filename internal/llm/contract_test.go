@@ -643,3 +643,70 @@ func TestProviderContract_OpenAI(t *testing.T) {
 func TestProviderContract_Gemini(t *testing.T) {
 	runContractSuite(t, GeminiFixtures{})
 }
+
+func TestGeminiToolResultRoundTrip(t *testing.T) {
+	fix := GeminiFixtures{}
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		if requests.Add(1) == 1 {
+			_, _ = fmt.Fprint(w, strings.Join(fix.SingleToolCall("read_file", `{"path":"main.go"}`), ""))
+			return
+		}
+		var body struct {
+			Contents []struct {
+				Parts []struct {
+					FunctionResponse *struct {
+						Name string `json:"name"`
+					} `json:"functionResponse"`
+				} `json:"parts"`
+			} `json:"contents"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Errorf("decode second request: %v", err)
+		} else if len(body.Contents) != 3 || len(body.Contents[2].Parts) != 1 || body.Contents[2].Parts[0].FunctionResponse == nil {
+			t.Error("second request missing functionResponse after the tool call")
+		} else if name := body.Contents[2].Parts[0].FunctionResponse.Name; name != "read_file" {
+			t.Errorf("functionResponse.name = %q, want %q", name, "read_file")
+		}
+		_, _ = fmt.Fprint(w, strings.Join(fix.TextStream(), ""))
+	}))
+	defer server.Close()
+
+	p, err := fix.CreateProvider(server.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	messages := []llm.Message{{Role: llm.RoleUser, Text: "Read main.go"}}
+	first, err := p.Stream(ctx, llm.Request{Messages: messages})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var call *llm.ToolCall
+	for ev := range first {
+		if ev.Type == llm.StreamToolCall {
+			call = ev.ToolCall
+		}
+	}
+	if call == nil {
+		t.Fatal("first response missing tool call")
+	}
+	messages = append(messages,
+		llm.Message{Role: llm.RoleAssistant, ToolCalls: []llm.ToolCall{*call}},
+		llm.Message{Role: llm.RoleTool, ToolCallID: call.ID, Text: "package main"},
+	)
+	second, err := p.Stream(ctx, llm.Request{Messages: messages})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for ev := range second {
+		if ev.Type == llm.StreamError {
+			t.Fatal(ev.Err)
+		}
+	}
+	if got := requests.Load(); got != 2 {
+		t.Errorf("got %d requests, want 2", got)
+	}
+}
