@@ -197,14 +197,12 @@ func (p *Provider) Stream(ctx context.Context, req llm.Request) (<-chan llm.Stre
 		}
 	}
 
+	toolNames := make(map[string]string)
 	for _, m := range req.Messages {
 		if m.Role == llm.RoleTool {
-			toolName := m.ToolCallID
-			if strings.HasPrefix(toolName, "call_gemini_") {
-				subparts := strings.Split(toolName, "_")
-				if len(subparts) >= 3 {
-					toolName = subparts[2]
-				}
+			toolName, ok := toolNames[m.ToolCallID]
+			if !ok {
+				toolName = m.ToolCallID
 			}
 			respMap := map[string]any{"output": m.Text}
 			if m.IsError {
@@ -234,6 +232,7 @@ func (p *Provider) Stream(ctx context.Context, req llm.Request) (<-chan llm.Stre
 			parts = append(parts, geminiPart{Text: m.Text})
 		}
 		for _, tc := range m.ToolCalls {
+			toolNames[tc.ID] = tc.Name
 			var args map[string]any
 			_ = json.Unmarshal(tc.Input, &args)
 			parts = append(parts, geminiPart{
