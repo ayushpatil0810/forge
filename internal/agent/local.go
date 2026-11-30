@@ -1071,26 +1071,25 @@ func (s *local) runToolCall(ctx context.Context, c llm.ToolCall) llm.Message {
 		if s.cfg.Checkpointer != nil {
 			s.mu.Lock()
 			needCheckpoint := !s.checkpointTakenInTurn
-			if needCheckpoint {
-				s.checkpointTakenInTurn = true
-			}
 			s.mu.Unlock()
 
 			if needCheckpoint {
 				info, err := s.cfg.Checkpointer.Create(ctx, fmt.Sprintf("Before %s in turn", c.Name))
-				if err == nil {
-					files := make([]string, len(info.SkippedFiles))
-					for i, path := range info.SkippedFiles {
-						files[i] = redact.Redact(path)
-					}
-					s.emit(Event{
-						Type: EventCheckpointCreated,
-						Checkpt: &CheckpointCreatedPayload{
-							ID:    info.ID,
-							Files: files,
-						},
-					})
+				if ctx.Err() != nil {
+					return result(ToolCancelled, "cancelled by user", "cancelled by user", time.Time{})
 				}
+				if err != nil {
+					msg := "tool blocked because checkpoint creation failed: " + err.Error()
+					return result(ToolError, msg, msg, time.Time{})
+				}
+				s.mu.Lock()
+				s.checkpointTakenInTurn = true
+				s.mu.Unlock()
+				files := make([]string, len(info.SkippedFiles))
+				for i, path := range info.SkippedFiles {
+					files[i] = redact.Redact(path)
+				}
+				s.emit(Event{Type: EventCheckpointCreated, Checkpt: &CheckpointCreatedPayload{ID: info.ID, Files: files}})
 			}
 		}
 	}

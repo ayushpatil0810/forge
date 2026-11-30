@@ -54,6 +54,74 @@ func TestTUIResizeWithoutPanic(t *testing.T) {
 	}
 }
 
+type delayedRestore struct {
+	agent.Checkpointer
+	started chan struct{}
+	release chan struct{}
+}
+
+func (d delayedRestore) Restore(_ context.Context, id string) (agent.CheckpointInfo, error) {
+	close(d.started)
+	<-d.release
+	return agent.CheckpointInfo{ID: id}, nil
+}
+
+func TestRestoreKeepsTerminalResponsive(t *testing.T) {
+	chk := delayedRestore{started: make(chan struct{}), release: make(chan struct{})}
+	s := agent.NewLocal(agent.Config{Provider: mock.New(), Checkpointer: chk})
+	defer s.Close()
+	defer func() {
+		if chk.release != nil {
+			close(chk.release)
+		}
+	}()
+	var m tea.Model = tui.New(s, tui.DarkTheme())
+	m, _ = m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
+	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("/restore snapshot")})
+	type update struct {
+		model tea.Model
+		cmd   tea.Cmd
+	}
+	updated := make(chan update, 1)
+	go func() {
+		model, cmd := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+		updated <- update{model, cmd}
+	}()
+	select {
+	case u := <-updated:
+		m = u.model
+		if u.cmd == nil {
+			t.Fatal("restore did not return a Bubble Tea command")
+		}
+		result := make(chan tea.Msg, 1)
+		go func() { result <- u.cmd() }()
+		select {
+		case <-chk.started:
+		case <-time.After(5 * time.Second):
+			t.Fatal("restore command did not start")
+		}
+		m, _ = m.Update(tea.WindowSizeMsg{Width: 90, Height: 26})
+		if !strings.Contains(stripANSI(m.View()), "Working with checkpoints") {
+			t.Fatal("checkpoint activity missing after resize")
+		}
+		close(chk.release)
+		chk.release = nil
+		select {
+		case msg := <-result:
+			m, _ = m.Update(msg)
+		case <-time.After(5 * time.Second):
+			t.Fatal("restore command did not finish")
+		}
+	case <-chk.started:
+		t.Fatal("Update started restore synchronously")
+	case <-time.After(5 * time.Second):
+		t.Fatal("Update did not return")
+	}
+	if !strings.Contains(stripANSI(m.View()), "Restored workspace to checkpoint snapshot") {
+		t.Fatal("restore result was not shown")
+	}
+}
+
 func TestTUIStreamAndEscInterrupt(t *testing.T) {
 	p := mock.New(
 		mock.Turn{

@@ -192,7 +192,8 @@ func TestSlice5_FixLoopExitCheck(t *testing.T) {
 			}
 
 			var toolOrder []string
-			timeout := time.After(45 * time.Second)
+			// The agent runs two bash commands, each with its own timeout.
+			timeout := time.After((2*tools.DefaultBashTimeout + 30) * time.Second)
 			var completed bool
 		EventLoop:
 			for {
@@ -215,7 +216,7 @@ func TestSlice5_FixLoopExitCheck(t *testing.T) {
 						t.Fatalf("agent loop returned error: %+v", ev.Err)
 					}
 				case <-timeout:
-					t.Fatalf("timed out waiting for fix loop to complete on %s", tc.name)
+					t.Fatalf("timed out waiting for fix loop on %s after starting %v", tc.name, toolOrder)
 				}
 			}
 

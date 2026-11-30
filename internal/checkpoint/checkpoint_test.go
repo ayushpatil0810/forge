@@ -41,7 +41,7 @@ func TestRoundTripRestore(t *testing.T) {
 
 	// 2. Mutate files and create new file
 	_ = os.WriteFile(f1, []byte("package main\n\nfunc main() { panic(\"broken\") }\n"), 0644)
-	f3 := filepath.Join(ws, "new_file.txt")
+	f3 := filepath.Join(ws, "[new file].txt")
 	_ = os.WriteFile(f3, []byte("temporary file\n"), 0644)
 
 	// Take second checkpoint
@@ -70,9 +70,12 @@ func TestRoundTripRestore(t *testing.T) {
 	if !bytes.Equal(content1, initialContent1) {
 		t.Fatalf("restored content mismatch: got %q, want %q", string(content1), string(initialContent1))
 	}
+	if _, err := os.Stat(f3); !os.IsNotExist(err) {
+		t.Fatalf("restore left the new file behind: %v", err)
+	}
 
-	// 4. Undo of undo: verify we can restore cp2
-	_, err = mgr.Restore(context.Background(), cp2.ID)
+	// 4. Recover the state immediately before restore.
+	_, err = mgr.Restore(context.Background(), "refs/forge/pre-restore")
 	if err != nil {
 		t.Fatalf("undo-of-undo restore failed: %v", err)
 	}
@@ -243,6 +246,15 @@ func TestSizeCapSkip(t *testing.T) {
 	if !found {
 		t.Fatalf("expected large.bin in skipped files, got: %v", cp.SkippedFiles)
 	}
+	if err := os.WriteFile(smallFile, largeData, 0644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mgr.Restore(t.Context(), cp.ID); err == nil || !strings.Contains(err.Error(), "excluded from the pre-restore checkpoint") {
+		t.Fatalf("restore error = %v, want refusal to overwrite excluded file", err)
+	}
+	if got, err := os.ReadFile(smallFile); err != nil || !bytes.Equal(got, largeData) {
+		t.Fatalf("current large file changed during restore: %d bytes, %v", len(got), err)
+	}
 }
 
 func TestSecretExclusion(t *testing.T) {
@@ -284,6 +296,92 @@ func TestSecretExclusion(t *testing.T) {
 	}
 	if !strings.Contains(tracked, "safe.go") {
 		t.Fatalf("safe.go should be tracked, got:\n%s", tracked)
+	}
+
+	if err := os.Remove(codeFile); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(envFile, codeFile); err != nil {
+		t.Skipf("hardlinks unavailable: %v", err)
+	}
+	aliased, err := mgr.Create(t.Context(), "credential alias")
+	if err != nil {
+		t.Fatal(err)
+	}
+	trackedAfter, err := exec.Command("git", "--git-dir="+mgr.ShadowDir, "ls-tree", "-r", "--name-only", aliased.Tree).Output()
+	if err != nil || strings.Contains(string(trackedAfter), "safe.go") {
+		t.Fatalf("alias exclusion failed: %q, %v", trackedAfter, err)
+	}
+	if _, err := mgr.Restore(t.Context(), cp.ID); err == nil {
+		t.Fatal("restore accepted a path that now aliases a credential")
+	}
+	if got, err := os.ReadFile(envFile); err != nil || string(got) != "SECRET_KEY=12345\n" {
+		t.Fatalf("credential changed during restore: %q, %v", got, err)
+	}
+}
+
+func TestRestoreBlocksWhenSafetyCheckpointFails(t *testing.T) {
+	ws := t.TempDir()
+	file := filepath.Join(ws, "tracked.txt")
+	if err := os.WriteFile(file, []byte("original"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	mgr, err := checkpoint.New(ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cp, err := mgr.Create(t.Context(), "original")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(file, []byte("unsaved edit"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(mgr.ShadowDir, "index.lock"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mgr.Restore(t.Context(), cp.ID); err == nil || !strings.Contains(err.Error(), "creating pre-restore checkpoint") {
+		t.Fatalf("restore error = %v, want failed pre-restore checkpoint", err)
+	}
+	if got, err := os.ReadFile(file); err != nil || string(got) != "unsaved edit" {
+		t.Fatalf("workspace file = %q, %v", got, err)
+	}
+}
+
+func TestRestoreKeepsUnbackedFileBlockingDirectory(t *testing.T) {
+	ws := t.TempDir()
+	dir := filepath.Join(ws, "dir")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(dir, "file.txt")
+	if err := os.WriteFile(file, []byte("original"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	mgr, err := checkpoint.New(ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mgr.MaxFileSize = 16
+	cp, err := mgr.Create(t.Context(), "directory")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(file); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(dir); err != nil {
+		t.Fatal(err)
+	}
+	big := bytes.Repeat([]byte("x"), 32)
+	if err := os.WriteFile(dir, big, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mgr.Restore(t.Context(), cp.ID); err == nil {
+		t.Fatal("restore accepted an unbacked file blocking a directory")
+	}
+	if got, err := os.ReadFile(dir); err != nil || !bytes.Equal(got, big) {
+		t.Fatalf("unbacked file changed during restore: %q, %v", got, err)
 	}
 }
 

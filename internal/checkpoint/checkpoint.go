@@ -7,7 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
-	"io/fs"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/ayushpatil0810/forge/internal/agent"
+	"github.com/ayushpatil0810/forge/internal/tools"
 )
 
 const (
@@ -208,6 +209,11 @@ func (m *Manager) isolatedEnv() []string {
 }
 
 func (m *Manager) git(ctx context.Context, args ...string) (string, error) {
+	out, err := m.gitOutput(ctx, nil, args...)
+	return strings.TrimSpace(out), err
+}
+
+func (m *Manager) gitOutput(ctx context.Context, input io.Reader, args ...string) (string, error) {
 	// Explicit flags guarantee safety even on Git < 2.32 (where GIT_CONFIG_GLOBAL is ignored)
 	fullArgs := append([]string{
 		"-c", "core.hooksPath=",
@@ -222,6 +228,7 @@ func (m *Manager) git(ctx context.Context, args ...string) (string, error) {
 	cmd := exec.CommandContext(ctx, "git", fullArgs...)
 	cmd.Dir = m.WorkspaceRoot
 	cmd.Env = m.isolatedEnv()
+	cmd.Stdin = input
 
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
@@ -231,34 +238,46 @@ func (m *Manager) git(ctx context.Context, args ...string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("git %s failed: %s (%w)", strings.Join(args, " "), strings.TrimSpace(stderr.String()), err)
 	}
-	return strings.TrimSpace(stdout.String()), nil
+	return stdout.String(), nil
 }
 
-// scanSkippedLargeFiles checks for files exceeding MaxFileSize.
-func (m *Manager) scanSkippedLargeFiles() []string {
-	if m.MaxFileSize <= 0 {
-		return nil
+func (m *Manager) stageSnapshot(ctx context.Context) ([]string, error) {
+	paths, err := m.gitOutput(ctx, nil, "ls-files", "--cached", "--others", "--exclude-standard", "-z")
+	if err != nil {
+		return nil, err
 	}
-	var skipped []string
-	_ = filepath.WalkDir(m.WorkspaceRoot, func(path string, d fs.DirEntry, err error) error {
-		if err != nil || d == nil {
-			return nil
+	var stage, exclude strings.Builder
+	var large []string
+	// shortcut: filesystem entries can change before Git reads them, use handle-based snapshotting for hostile concurrent writers.
+	for path := range strings.SplitSeq(strings.TrimSuffix(paths, "\x00"), "\x00") {
+		if path == "" {
+			continue
 		}
-		if d.IsDir() {
-			name := d.Name()
-			if name == ".git" || name == ".ssh" || name == ".aws" {
-				return filepath.SkipDir
-			}
-			return nil
+		info, allowed, err := tools.CheckpointFile(m.WorkspaceRoot, path)
+		if err != nil {
+			return nil, fmt.Errorf("checking snapshot file %q: %w", path, err)
 		}
-		info, err := d.Info()
-		if err == nil && info.Size() > m.MaxFileSize {
-			rel, _ := filepath.Rel(m.WorkspaceRoot, path)
-			skipped = append(skipped, filepath.ToSlash(rel))
+		if allowed && info != nil && m.MaxFileSize > 0 && info.Size() > m.MaxFileSize {
+			large = append(large, path)
+			allowed = false
 		}
-		return nil
-	})
-	return skipped
+		if allowed {
+			stage.WriteString(path + "\x00")
+		} else {
+			exclude.WriteString(path + "\x00")
+		}
+	}
+	if exclude.Len() > 0 {
+		if _, err := m.gitOutput(ctx, strings.NewReader(exclude.String()), "update-index", "--force-remove", "-z", "--stdin"); err != nil {
+			return nil, err
+		}
+	}
+	if stage.Len() > 0 {
+		if _, err := m.gitOutput(ctx, strings.NewReader(stage.String()), "--literal-pathspecs", "add", "-A", "--pathspec-from-file=-", "--pathspec-file-nul"); err != nil {
+			return nil, err
+		}
+	}
+	return large, nil
 }
 
 // Create records a new snapshot of the workspace.
@@ -279,11 +298,12 @@ func (m *Manager) Create(ctx context.Context, message string) (*Checkpoint, erro
 	if m.disabled {
 		return nil, fmt.Errorf("checkpoints disabled: %s", m.disableReason)
 	}
+	return m.createUnlocked(ctx, message, false)
+}
 
-	skipped := m.scanSkippedLargeFiles()
-
-	// Stage workspace files into isolated index (respecting info/exclude and .gitignore)
-	if _, err := m.git(ctx, "add", "-A"); err != nil {
+func (m *Manager) createUnlocked(ctx context.Context, message string, preRestore bool) (*Checkpoint, error) {
+	skipped, err := m.stageSnapshot(ctx)
+	if err != nil {
 		return nil, fmt.Errorf("staging workspace files: %w", err)
 	}
 
@@ -297,12 +317,13 @@ func (m *Manager) Create(ctx context.Context, message string) (*Checkpoint, erro
 	parentCommit, _ := m.git(ctx, "rev-parse", "--verify", "refs/heads/main")
 
 	// If parent commit exists and has identical tree, avoid duplicate snapshot
-	if parentCommit != "" {
+	if parentCommit != "" && !preRestore {
 		parentTree, _ := m.git(ctx, "rev-parse", parentCommit+"^{tree}")
 		if parentTree == treeSHA {
 			// No changes compared to last checkpoint
 			chks, _ := m.listUnlocked(ctx, 1)
 			if len(chks) > 0 {
+				chks[0].SkippedFiles = skipped
 				return &chks[0], nil
 			}
 		}
@@ -323,19 +344,14 @@ func (m *Manager) Create(ctx context.Context, message string) (*Checkpoint, erro
 		return nil, fmt.Errorf("creating commit-tree: %w", err)
 	}
 
-	// Update main ref and timestamped checkpoint ref
-	shortID := commitSHA
-	if len(shortID) > 8 {
-		shortID = shortID[:8]
+	shortID := commitSHA[:min(8, len(commitSHA))]
+	if !preRestore {
+		updates := fmt.Sprintf("update refs/heads/main %s\nupdate refs/forge/checkpoints/%s %s\n", commitSHA, shortID, commitSHA)
+		if _, err := m.gitOutput(ctx, strings.NewReader(updates), "update-ref", "--stdin"); err != nil {
+			return nil, err
+		}
+		m.pruneOldCheckpoints(ctx)
 	}
-	refName := fmt.Sprintf("refs/forge/checkpoints/%s", shortID)
-
-	if _, err := m.git(ctx, "update-ref", "refs/heads/main", commitSHA); err != nil {
-		return nil, fmt.Errorf("updating main ref: %w", err)
-	}
-	_, _ = m.git(ctx, "update-ref", refName, commitSHA)
-
-	m.pruneOldCheckpoints(ctx)
 
 	return &Checkpoint{
 		ID:           shortID,
@@ -367,51 +383,70 @@ func (m *Manager) Restore(ctx context.Context, id string) (*Checkpoint, error) {
 		return nil, fmt.Errorf("checkpoints disabled: %s", m.disableReason)
 	}
 
-	targetCommit, err := m.git(ctx, "rev-parse", "--verify", id)
+	targetCommit, err := m.git(ctx, "rev-parse", "--verify", "--end-of-options", id+"^{commit}")
 	if err != nil {
 		// Try resolving short ID
-		targetCommit, err = m.git(ctx, "rev-parse", "--verify", "refs/forge/checkpoints/"+id)
+		targetCommit, err = m.git(ctx, "rev-parse", "--verify", "refs/forge/checkpoints/"+id+"^{commit}")
 		if err != nil {
 			return nil, fmt.Errorf("unknown checkpoint %q: %w", id, err)
 		}
 	}
 
-	// Pre-restore snapshot so the undo itself can be undone or inspected
-	preRestoreMsg := fmt.Sprintf("Pre-restore snapshot before reverting to %s", id)
-	preRestoreCP, _ := m.createUnlocked(ctx, preRestoreMsg)
-
-	// Read tree of target commit and checkout index into workspace
 	targetTree, err := m.git(ctx, "rev-parse", targetCommit+"^{tree}")
 	if err != nil {
 		return nil, fmt.Errorf("resolving target tree: %w", err)
 	}
 
-	// Remove any files that were created after targetTree
-	if preRestoreCP != nil && preRestoreCP.Tree != "" {
-		diffOut, diffErr := m.git(ctx, "diff-tree", "-r", "--name-status", "--no-commit-id", targetTree, preRestoreCP.Tree)
-		if diffErr == nil {
-			for _, line := range strings.Split(diffOut, "\n") {
-				line = strings.TrimSpace(line)
-				if strings.HasPrefix(line, "A\t") {
-					relPath := strings.TrimPrefix(line, "A\t")
-					relPath = strings.Trim(relPath, "\"")
-					fullPath := filepath.Join(m.WorkspaceRoot, filepath.FromSlash(relPath))
-					_ = os.Remove(fullPath)
-				}
-			}
+	// Check the target before trusting snapshots made by older versions of Forge.
+	entries, err := m.gitOutput(ctx, nil, "ls-tree", "-r", "-z", targetTree)
+	if err != nil {
+		return nil, err
+	}
+	existing := make(map[string]bool)
+	for entry := range strings.SplitSeq(strings.TrimSuffix(entries, "\x00"), "\x00") {
+		if entry == "" {
+			continue
+		}
+		mode, _, _ := strings.Cut(entry, " ")
+		_, path, _ := strings.Cut(entry, "\t")
+		info, allowed, err := tools.CheckpointFile(m.WorkspaceRoot, path)
+		if err != nil {
+			return nil, err
+		}
+		if !allowed || (mode != "100644" && mode != "100755") {
+			return nil, fmt.Errorf("checkpoint contains an unsafe restore path %q", path)
+		}
+		existing[path] = info != nil
+	}
+
+	preRestoreCP, err := m.createUnlocked(ctx, fmt.Sprintf("Pre-restore snapshot before reverting to %s", id), true)
+	if err != nil {
+		return nil, fmt.Errorf("creating pre-restore checkpoint: %w", err)
+	}
+	paths, err := m.gitOutput(ctx, nil, "ls-tree", "-r", "--name-only", "-z", preRestoreCP.Tree)
+	if err != nil {
+		return nil, err
+	}
+	for path := range strings.SplitSeq(strings.TrimSuffix(paths, "\x00"), "\x00") {
+		delete(existing, path)
+	}
+	for path, exists := range existing {
+		if exists {
+			return nil, fmt.Errorf("restore would overwrite %q, which was excluded from the pre-restore checkpoint", path)
 		}
 	}
 
-	if _, err := m.git(ctx, "read-tree", targetTree); err != nil {
-		return nil, fmt.Errorf("reading tree into index: %w", err)
+	if _, err := m.git(ctx, "update-ref", "refs/forge/pre-restore", preRestoreCP.Commit); err != nil {
+		return nil, fmt.Errorf("recording pre-restore checkpoint: %w", err)
 	}
-
-	if _, err := m.git(ctx, "checkout-index", "-a", "-f"); err != nil {
-		return nil, fmt.Errorf("checking out files into workspace: %w", err)
+	if _, err := m.git(ctx, "read-tree", "-m", "-u", preRestoreCP.Tree, targetTree); err != nil {
+		return nil, fmt.Errorf("checking out files into workspace (recovery checkpoint %s): %w", preRestoreCP.ID, err)
 	}
 
 	// Update refs/heads/main to restored commit
-	_, _ = m.git(ctx, "update-ref", "refs/heads/main", targetCommit)
+	if _, err := m.git(ctx, "update-ref", "refs/heads/main", targetCommit); err != nil {
+		return nil, fmt.Errorf("updating restored checkpoint (recovery checkpoint %s): %w", preRestoreCP.ID, err)
+	}
 
 	shortID := targetCommit
 	if len(shortID) > 8 {
@@ -485,38 +520,6 @@ func (m *Manager) listUnlocked(ctx context.Context, limit int) ([]Checkpoint, er
 		})
 	}
 	return results, nil
-}
-
-func (m *Manager) createUnlocked(ctx context.Context, message string) (*Checkpoint, error) {
-	if _, err := m.git(ctx, "add", "-A"); err != nil {
-		return nil, err
-	}
-	treeSHA, err := m.git(ctx, "write-tree")
-	if err != nil {
-		return nil, err
-	}
-	parentCommit, _ := m.git(ctx, "rev-parse", "--verify", "refs/heads/main")
-	commitArgs := []string{"commit-tree", treeSHA}
-	if parentCommit != "" {
-		commitArgs = append(commitArgs, "-p", parentCommit)
-	}
-	commitArgs = append(commitArgs, "-m", message)
-	commitSHA, err := m.git(ctx, commitArgs...)
-	if err != nil {
-		return nil, err
-	}
-	_, _ = m.git(ctx, "update-ref", "refs/heads/main", commitSHA)
-	shortID := commitSHA
-	if len(shortID) > 8 {
-		shortID = shortID[:8]
-	}
-	return &Checkpoint{
-		ID:        shortID,
-		Commit:    commitSHA,
-		Tree:      treeSHA,
-		Message:   message,
-		Timestamp: time.Now(),
-	}, nil
 }
 
 func (m *Manager) pruneOldCheckpoints(ctx context.Context) {

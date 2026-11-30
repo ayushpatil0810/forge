@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"time"
 )
@@ -83,24 +82,6 @@ func (l *fileLock) Release() error {
 
 func isLockStale(lockPath string, maxAge time.Duration) bool {
 	info, err := os.Stat(lockPath)
-	if err != nil {
-		return false
-	}
-	if time.Since(info.ModTime()) > maxAge {
-		return true
-	}
-	// Also attempt to read timestamp inside
-	data, err := os.ReadFile(lockPath)
-	if err == nil {
-		for _, line := range strings.Split(string(data), "\n") {
-			if strings.HasPrefix(line, "time: ") {
-				if ts, parseErr := strconv.ParseInt(strings.TrimSpace(strings.TrimPrefix(line, "time: ")), 10, 64); parseErr == nil {
-					if time.Since(time.Unix(ts, 0)) > maxAge {
-						return true
-					}
-				}
-			}
-		}
-	}
-	return false
+	// Reading the lock can prevent its owner from deleting it on Windows.
+	return err == nil && time.Since(info.ModTime()) > maxAge
 }

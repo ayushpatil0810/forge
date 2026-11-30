@@ -150,28 +150,29 @@ type Model struct {
 	height int
 	ready  bool
 
-	items            []messageItem
-	toolCards        map[string]*ToolCard
-	toolsExpanded    bool
-	currentResponse  string
-	activityLabel    string
-	isStreaming      bool
-	turnPending      bool
-	manualCompaction bool
-	renderPending    bool
-	usage            agent.Usage
-	runCost          float64
-	runTokens        int
-	runCostUnknown   bool
-	price            llm.PriceInfo
-	providerName     string
-	modelName        string
-	baseURL          string
-	version          string
-	branch           string
-	workspaceRoot    string
-	store            *session.Store
-	noSession        bool
+	items             []messageItem
+	toolCards         map[string]*ToolCard
+	toolsExpanded     bool
+	currentResponse   string
+	activityLabel     string
+	isStreaming       bool
+	turnPending       bool
+	checkpointPending bool
+	manualCompaction  bool
+	renderPending     bool
+	usage             agent.Usage
+	runCost           float64
+	runTokens         int
+	runCostUnknown    bool
+	price             llm.PriceInfo
+	providerName      string
+	modelName         string
+	baseURL           string
+	version           string
+	branch            string
+	workspaceRoot     string
+	store             *session.Store
+	noSession         bool
 
 	auditWarning          string
 	pendingApproval       *agent.ApprovalRequestedPayload
@@ -678,6 +679,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 		switch msg.Type {
 		case tea.KeyCtrlC:
+			if m.checkpointPending {
+				return m, nil
+			}
 			if m.ctrlCPressed {
 				m.session.Cancel()
 				return m, tea.Quit
@@ -717,7 +721,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 
 			input := strings.TrimSpace(m.textarea.Value())
-			if input == "" || m.isStreaming || m.turnPending {
+			if input == "" || m.isStreaming || m.turnPending || m.checkpointPending {
 				return m, nil
 			}
 			shownInput := agent.RedactSecrets(input)
@@ -783,83 +787,13 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				return m, nil
 			}
 
-			if input == "/checkpoints" {
+			if input == "/checkpoints" || input == "/undo" || strings.Fields(input)[0] == "/restore" {
 				m.items = append(m.items, userMessage{text: shownInput})
 				m.textarea.Reset()
-				chk := m.session.Checkpointer()
-				if chk == nil {
-					m.items = append(m.items, systemMessage{text: "Checkpoints are not enabled for this session."})
-				} else {
-					list, err := chk.List(context.Background(), 10)
-					if err != nil {
-						m.items = append(m.items, errorMessage{text: fmt.Sprintf("failed to list checkpoints: %v", err)})
-					} else if len(list) == 0 {
-						m.items = append(m.items, systemMessage{text: "No checkpoints recorded yet. Snapshots are created automatically before file edits."})
-					} else {
-						var sb strings.Builder
-						sb.WriteString("Checkpoints (newest first):\n")
-						for _, cp := range list {
-							fmt.Fprintf(&sb, "• [%s] %s (%s)\n", cp.ID, cp.Message, cp.Timestamp.Format("15:04:05"))
-						}
-						sb.WriteString("\nUse /restore <id> or /undo to revert files.")
-						m.items = append(m.items, systemMessage{text: sb.String()})
-					}
-				}
+				m.checkpointPending = true
+				m.activityLabel = "Working with checkpoints..."
 				m.updateViewportContent()
-				return m, nil
-			}
-
-			if input == "/undo" {
-				m.items = append(m.items, userMessage{text: shownInput})
-				m.textarea.Reset()
-				chk := m.session.Checkpointer()
-				if chk == nil {
-					m.items = append(m.items, systemMessage{text: "Checkpoints are not enabled for this session."})
-				} else {
-					list, err := chk.List(context.Background(), 2)
-					if err != nil || len(list) == 0 {
-						m.items = append(m.items, errorMessage{text: "No checkpoints available to undo."})
-					} else {
-						target := list[0]
-						if len(list) > 1 {
-							target = list[1] // Previous checkpoint
-						}
-						info, err := chk.Restore(context.Background(), target.ID)
-						if err != nil {
-							m.items = append(m.items, errorMessage{text: fmt.Sprintf("undo failed: %v", err)})
-						} else {
-							_ = m.session.UncompactAfter(target.Timestamp)
-							m.items = append(m.items, systemMessage{text: fmt.Sprintf("Restored workspace to checkpoint %s (%s)", info.ID, target.Message)})
-						}
-					}
-				}
-				m.updateViewportContent()
-				return m, nil
-			}
-
-			if strings.HasPrefix(input, "/restore") {
-				m.items = append(m.items, userMessage{text: shownInput})
-				m.textarea.Reset()
-				parts := strings.Fields(input)
-				if len(parts) < 2 {
-					m.items = append(m.items, errorMessage{text: "Usage: /restore <checkpoint_id>"})
-				} else {
-					targetID := parts[1]
-					chk := m.session.Checkpointer()
-					if chk == nil {
-						m.items = append(m.items, systemMessage{text: "Checkpoints are not enabled for this session."})
-					} else {
-						info, err := chk.Restore(context.Background(), targetID)
-						if err != nil {
-							m.items = append(m.items, errorMessage{text: fmt.Sprintf("restore failed: %v", err)})
-						} else {
-							_ = m.session.UncompactAfter(info.Timestamp)
-							m.items = append(m.items, systemMessage{text: fmt.Sprintf("Restored workspace to checkpoint %s", info.ID)})
-						}
-					}
-				}
-				m.updateViewportContent()
-				return m, nil
+				return m, checkpointCommand(m.session, input)
 			}
 
 			if input == "/models" {
@@ -1150,6 +1084,12 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case resetCtrlCMsg:
 		m.ctrlCPressed = false
 
+	case checkpointResultMsg:
+		m.checkpointPending = false
+		m.activityLabel = "Ready"
+		m.items = append(m.items, msg.item)
+		m.updateViewportContent()
+
 	case renderTickMsg:
 		m.renderPending = false
 		m.updateViewportContent()
@@ -1384,6 +1324,64 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	return m, tea.Batch(cmds...)
 }
 
+type checkpointResultMsg struct{ item messageItem }
+
+func checkpointCommand(s agent.Session, input string) tea.Cmd {
+	return func() tea.Msg { return checkpointResultMsg{runCheckpointCommand(s, input)} }
+}
+
+func runCheckpointCommand(s agent.Session, input string) messageItem {
+	ctx := context.Background()
+	chk := s.Checkpointer()
+	if chk == nil {
+		return systemMessage{text: "Checkpoints are not enabled for this session."}
+	}
+	if input == "/checkpoints" {
+		list, err := chk.List(ctx, 10)
+		if err != nil {
+			return errorMessage{text: fmt.Sprintf("failed to list checkpoints: %v", err)}
+		}
+		if len(list) == 0 {
+			return systemMessage{text: "No checkpoints recorded yet. Snapshots are created automatically before file edits."}
+		}
+		var sb strings.Builder
+		sb.WriteString("Checkpoints (newest first):\n")
+		for _, cp := range list {
+			fmt.Fprintf(&sb, "• [%s] %s (%s)\n", cp.ID, cp.Message, cp.Timestamp.Format("15:04:05"))
+		}
+		sb.WriteString("\nUse /restore <id> or /undo to revert files.")
+		return systemMessage{text: sb.String()}
+	}
+
+	var target agent.CheckpointInfo
+	if input == "/undo" {
+		list, err := chk.List(ctx, 2)
+		if err != nil {
+			return errorMessage{text: fmt.Sprintf("failed to list checkpoints: %v", err)}
+		}
+		if len(list) == 0 {
+			return errorMessage{text: "No checkpoints available to undo."}
+		}
+		target = list[len(list)-1]
+	} else {
+		parts := strings.Fields(input)
+		if len(parts) != 2 {
+			return errorMessage{text: "Usage: /restore <checkpoint_id>"}
+		}
+		target.ID = parts[1]
+	}
+	info, err := chk.Restore(ctx, target.ID)
+	if err != nil {
+		return errorMessage{text: fmt.Sprintf("restore failed: %v", err)}
+	}
+	if input == "/undo" {
+		_ = s.UncompactAfter(target.Timestamp)
+		return systemMessage{text: fmt.Sprintf("Restored workspace to checkpoint %s (%s)", info.ID, target.Message)}
+	}
+	_ = s.UncompactAfter(info.Timestamp)
+	return systemMessage{text: fmt.Sprintf("Restored workspace to checkpoint %s", info.ID)}
+}
+
 func renderWelcomeBanner(width int, version, provider, model, mode, branch string, styles Styles) string {
 	boxWidth := width - 4
 	if boxWidth < 20 {
@@ -1593,7 +1591,7 @@ func (m Model) View() string {
 		budgetInfo = fmt.Sprintf("%s%s/%s tok", sep, formatTokenCount(m.runTokens), formatTokenCount(m.maxTokensBudget))
 	}
 
-	if m.isStreaming {
+	if m.isStreaming || m.checkpointPending {
 		status = fmt.Sprintf("%s%s%s%s%s%s %s", modeInfo, providerInfo, branchInfo, ctxStr, sep, m.spinner.View(), m.activityLabel)
 	} else if m.ctrlCPressed {
 		status = m.styles.ErrorText.Render("Press Ctrl+C again to quit")
