@@ -4,11 +4,19 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/ayushpatil0810/forge/internal/agent"
+	"github.com/ayushpatil0810/forge/internal/config"
 	"github.com/ayushpatil0810/forge/internal/credentials"
 	"github.com/ayushpatil0810/forge/internal/session"
 	"github.com/zalando/go-keyring"
@@ -91,6 +99,93 @@ func TestBudget_HeadlessExitCode5(t *testing.T) {
 		if out.Status != "budget_exceeded" {
 			t.Fatalf("expected status 'budget_exceeded', got %q", out.Status)
 		}
+	}
+}
+
+func TestBudget_HeadlessUsesSavedRates(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("OPENAI_API_KEY", "fixture-api-key")
+	dbPath := filepath.Join(home, "sessions.db")
+	t.Setenv("FORGE_SESSIONS_PATH", dbPath)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, `data: {"choices":[{"delta":{"content":"Done"}}]}`+"\n\n"+
+			`data: {"choices":[],"usage":{"prompt_tokens":10,"completion_tokens":2}}`+"\n\ndata: [DONE]\n\n")
+	}))
+	defer server.Close()
+	if err := config.SaveUserModel("openai", "fixture-priced", server.URL, 0, 1_000_000, 1_000_000); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct {
+		model    string
+		flags    []string
+		cost     float64
+		unpriced int
+	}{
+		{model: "fixture-priced", flags: []string{"--max-cost", "0.01"}, cost: 12},
+		{model: "fixture-unpriced", unpriced: 1},
+	} {
+		t.Run(tc.model, func(t *testing.T) {
+			resetCLIFlags()
+			t.Cleanup(resetCLIFlags)
+			cmd := newRootCmd()
+			args := []string{"run", "--root", home, "--provider", "openai", "--model", tc.model, "--base-url", server.URL, "--output", "json"}
+			args = append(args, tc.flags...)
+			cmd.SetArgs(append(args, "hello"))
+
+			reader, writer, err := os.Pipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = reader.Close() }()
+			oldStdout := os.Stdout
+			os.Stdout = writer
+			defer func() { os.Stdout = oldStdout }()
+			runErr := cmd.ExecuteContext(context.Background())
+			_ = writer.Close()
+			os.Stdout = oldStdout
+
+			wantStatus := "completed"
+			if tc.cost > 0 {
+				wantStatus = "budget_exceeded"
+				var exit ExitCodeError
+				if !errors.As(runErr, &exit) || exit.Code != 5 {
+					t.Fatalf("expected exit 5 at saved prices, got %v", runErr)
+				}
+			} else if runErr != nil {
+				t.Fatal(runErr)
+			}
+			var out headlessJSONOutput
+			if err := json.NewDecoder(reader).Decode(&out); err != nil {
+				t.Fatal(err)
+			}
+			if out.Status != wantStatus || out.Usage != (agent.Usage{InputTokens: 10, OutputTokens: 2, Cost: tc.cost, UnpricedCalls: tc.unpriced}) {
+				t.Fatalf("expected %s with reported usage and selected cost, got %s %+v", wantStatus, out.Status, out.Usage)
+			}
+			store, err := session.NewStore(dbPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = store.Close() }()
+			resumed, err := session.LoadResumedSession(context.Background(), store, out.SessionID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if resumed.TotalUsage != out.Usage {
+				t.Fatalf("persisted usage %+v differs from headless output %+v", resumed.TotalUsage, out.Usage)
+			}
+			sessions, err := store.ListSessions(context.Background(), session.CanonicalWorkspace(home), false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			index := slices.IndexFunc(sessions, func(s session.SessionSummary) bool { return s.ID == out.SessionID })
+			if index < 0 || sessions[index].TotalCost != tc.cost || sessions[index].UnpricedCalls != tc.unpriced {
+				t.Fatalf("session listing did not retain the expected cost and unknown count: %+v", sessions)
+			}
+		})
 	}
 }
 

@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/ayushpatil0810/forge/internal/agent"
 	"github.com/ayushpatil0810/forge/internal/session"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
@@ -99,14 +100,14 @@ func (p *SessionPicker) Render(width int, styles Styles) string {
 			titleText = titleText[:37] + "..."
 		}
 
-		line := fmt.Sprintf("%s[%s] %-38s (%s | %s | %d msgs | $%.4f)",
+		line := fmt.Sprintf("%s[%s] %-38s (%s | %s | %d msgs | %s)",
 			prefix,
 			s.ID[:min(len(s.ID), 14)],
 			titleText,
 			timeStr,
 			s.Model,
 			s.MessageCount,
-			s.TotalCost,
+			agent.FormatCost(s.TotalCost, s.UnpricedCalls > 0),
 		)
 
 		if i == p.Cursor {

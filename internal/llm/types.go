@@ -57,7 +57,7 @@ const (
 	StreamText     StreamEventType = iota // incremental text
 	StreamThinking                        // reasoning chunk
 	StreamToolCall                        // a COMPLETE tool call (adapters assemble partial JSON)
-	StreamUsage
+	StreamUsage                           // cumulative usage for this response
 	StreamDone
 	StreamError
 )

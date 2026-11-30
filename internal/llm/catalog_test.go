@@ -68,4 +68,12 @@ func TestPriceInfoResolverPrecedence(t *testing.T) {
 	if pi.Known || pi.Source != "unknown" {
 		t.Fatalf("expected unknown pricing for custom model, got %+v", pi)
 	}
+	pi = llm.ResolvePriceInfo("openai", "gpt-4o", 3, 0)
+	if !pi.Known || pi.InputPrice != 3 || pi.OutputPrice != 10 || pi.Note != llm.CatalogPriceNote {
+		t.Fatalf("expected saved input with catalog output, got %+v", pi)
+	}
+	pi = llm.ResolvePriceInfo("anthropic", "gpt-4o", 3, 0)
+	if pi.Known {
+		t.Fatalf("an unpriced output must use the selected provider's catalog, got %+v", pi)
+	}
 }

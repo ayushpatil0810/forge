@@ -5,6 +5,13 @@ import (
 	"sync"
 )
 
+func FormatCost(cost float64, unknown bool) string {
+	if unknown {
+		return "n/a"
+	}
+	return fmt.Sprintf("$%.4f", cost)
+}
+
 // BudgetTracker enforces per-session run token and cost budgets (SPEC A-6).
 // Spend scope is since this run started.
 type BudgetTracker struct {
@@ -15,6 +22,7 @@ type BudgetTracker struct {
 	runOutputTokens     int
 	runCompactionTokens int
 	runCost             float64
+	runCostUnknown      bool
 	warned80            bool
 }
 
@@ -27,10 +35,13 @@ func NewBudgetTracker(maxCost float64, maxTokens int) *BudgetTracker {
 }
 
 // SetBudget dynamically updates the budget limits for this session (e.g. via /budget).
-func (b *BudgetTracker) SetBudget(maxCost float64, maxTokens int) {
+func (b *BudgetTracker) SetBudget(maxCost float64, maxTokens int) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if maxCost > 0 {
+		if b.runCostUnknown {
+			return fmt.Errorf("cannot set a cost budget after a response with unknown cost in this run")
+		}
 		b.maxCost = maxCost
 	}
 	if maxTokens > 0 {
@@ -43,13 +54,17 @@ func (b *BudgetTracker) SetBudget(maxCost float64, maxTokens int) {
 	if b.maxTokens > 0 && (b.runInputTokens+b.runOutputTokens+b.runCompactionTokens) < int(0.80*float64(b.maxTokens)) {
 		b.warned80 = false
 	}
+	return nil
 }
 
 // CheckPreCall checks whether the budget has already been reached before issuing a call.
 // Returns an error if the budget is exhausted.
-func (b *BudgetTracker) CheckPreCall() error {
+func (b *BudgetTracker) CheckPreCall(priced bool) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	if b.maxCost > 0 && (!priced || b.runCostUnknown) {
+		return fmt.Errorf("budget exceeded: this run's cost cannot be verified")
+	}
 
 	if b.maxCost > 0 && b.runCost >= b.maxCost {
 		return fmt.Errorf("budget exceeded: run cost $%.4f reached maximum allowed $%.2f", b.runCost, b.maxCost)
@@ -64,7 +79,7 @@ func (b *BudgetTracker) CheckPreCall() error {
 
 // RecordUsage updates run spend after a response or compaction call and checks for 80% warning.
 // Returns (exceeded bool, warnMsg string).
-func (b *BudgetTracker) RecordUsage(inputTokens, outputTokens int, cost float64, isCompaction bool) (bool, string) {
+func (b *BudgetTracker) RecordUsage(inputTokens, outputTokens int, cost float64, unpriced, isCompaction bool) (bool, string) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
@@ -75,6 +90,7 @@ func (b *BudgetTracker) RecordUsage(inputTokens, outputTokens int, cost float64,
 		b.runOutputTokens += outputTokens
 	}
 	b.runCost += cost
+	b.runCostUnknown = b.runCostUnknown || unpriced
 
 	totalTokens := b.runInputTokens + b.runOutputTokens + b.runCompactionTokens
 
@@ -92,6 +108,9 @@ func (b *BudgetTracker) RecordUsage(inputTokens, outputTokens int, cost float64,
 		}
 	}
 
+	if b.maxCost > 0 && b.runCostUnknown {
+		return true, "Cost budget stopped this run because the response cost could not be verified."
+	}
 	exceeded := (b.maxCost > 0 && b.runCost >= b.maxCost) || (b.maxTokens > 0 && totalTokens >= b.maxTokens)
 
 	return exceeded, warnMsg

@@ -496,12 +496,12 @@ func newSessionsCmd() *cobra.Command {
 				if len(title) > 30 {
 					title = title[:27] + "..."
 				}
-				cmd.Printf("%-24s  %-19s  %-20s  %5d  $%6.4f  %s\n",
+				cmd.Printf("%-24s  %-19s  %-20s  %5d  %7s  %s\n",
 					s.ID,
 					s.UpdatedAt.Format("2006-01-02 15:04:05"),
 					s.Model,
 					s.MessageCount,
-					s.TotalCost,
+					agent.FormatCost(s.TotalCost, s.UnpricedCalls > 0),
 					title,
 				)
 			}
@@ -542,7 +542,7 @@ func newSessionsCmd() *cobra.Command {
 			cmd.Printf("Tool Calls:   %d\n", toolCallCount)
 			cmd.Printf("Checkpoints:  %d\n", len(resumed.Checkpoints))
 			cmd.Printf("Tokens:       %d\n", resumed.TotalTokens)
-			cmd.Printf("Total Cost:   $%.4f\n", resumed.TotalCost)
+			cmd.Printf("Total Cost:   %s\n", agent.FormatCost(resumed.TotalCost, resumed.TotalUsage.UnpricedCalls > 0))
 			return nil
 		},
 	}
@@ -1002,6 +1002,7 @@ func runHeadless(ctx context.Context, prompt, outputFormat, permMode string, max
 		IsHeadless:         true,
 		AutoApprove:        yes || yolo,
 		ContextWindow:      ctxInfo.Window,
+		Price:              priceInfo,
 		AutoCompact:        autoCompactEnabled,
 		Tier1Threshold:     tier1Thresh,
 		Tier2Threshold:     tier2Thresh,
@@ -1049,6 +1050,7 @@ func runHeadless(ctx context.Context, prompt, outputFormat, permMode string, max
 		})
 	}
 
+	cumulativeUsage := s.Usage()
 	if err := s.Send(ctx, prompt); err != nil {
 		return ExitCodeError{Code: 1, Err: err}
 	}
@@ -1059,7 +1061,6 @@ func runHeadless(ctx context.Context, prompt, outputFormat, permMode string, max
 		hadPermissionDenial bool
 		finalErr            *agent.ErrorPayload
 		finalDone           *agent.DonePayload
-		cumulativeUsage     = s.Usage()
 		turnCount           int
 	)
 
@@ -1139,19 +1140,20 @@ eventLoop:
 			}
 		case agent.EventUsageUpdated:
 			if ev.Usage != nil {
-				previousUsage := cumulativeUsage
+				delta := ev.Usage.Delta(cumulativeUsage)
 				cumulativeUsage = *ev.Usage
-				turnCount++
-				if store != nil {
-					_ = store.SaveUsage(ctx, session.UsageRecord{
-						SessionID:    sessionID,
-						Model:        activeModel,
-						InputTokens:  ev.Usage.InputTokens - previousUsage.InputTokens,
-						OutputTokens: ev.Usage.OutputTokens - previousUsage.OutputTokens,
-						Cost:         ev.Usage.Cost - previousUsage.Cost,
-						CreatedAt:    time.Now(),
-					})
+				if delta.CompactionTokens == 0 && delta.UnpricedCompactions == 0 {
+					turnCount++
 				}
+				if store != nil {
+					if err := store.SaveUsageDelta(context.WithoutCancel(ctx), sessionID, activeModel, delta); err != nil {
+						fmt.Fprintf(os.Stderr, "Warning: could not save usage: %s\n", redact.Redact(err.Error()))
+					}
+				}
+			}
+		case agent.EventNotice:
+			if outputFormat == "text" {
+				fmt.Fprintln(os.Stderr, ev.Notice)
 			}
 		case agent.EventError:
 			finalErr = ev.Err
@@ -1215,9 +1217,6 @@ eventLoop:
 	}
 
 	if finalDone != nil && finalDone.Reason == "budget_exceeded" {
-		if outputFormat == "text" {
-			fmt.Fprintln(os.Stderr, "budget exceeded: spend reached maximum allowed budget")
-		}
 		return ExitCodeError{Code: 5, Err: errors.New("budget exceeded")}
 	}
 
@@ -1472,6 +1471,7 @@ func runInteractive(ctx context.Context) error {
 		System:             systemPrompt,
 		Checkpointer:       checkpointer,
 		ContextWindow:      ctxInfo.Window,
+		Price:              priceInfo,
 		AutoCompact:        autoCompactEnabled,
 		Tier1Threshold:     tier1Thresh,
 		Tier2Threshold:     tier2Thresh,
@@ -1500,6 +1500,7 @@ func runInteractive(ctx context.Context) error {
 	m := tui.New(s, th)
 	m.SetSecurityNotices(cfg.Warnings)
 	m.SetProviderInfo(activeProvider, activeModel)
+	m.SetPriceInfo(priceInfo)
 	m.SetBudget(maxCostBudget, maxTokensBudget)
 	m.SetBaseURL(cfg.BaseURL)
 	m.SetContextWindowOverride(overrideContextWindow)

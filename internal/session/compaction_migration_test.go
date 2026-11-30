@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ayushpatil0810/forge/internal/agent"
 	"github.com/ayushpatil0810/forge/internal/session"
 	_ "modernc.org/sqlite"
 )
@@ -15,7 +16,7 @@ func TestCompactionSchemaMigration(t *testing.T) {
 	tempDir := t.TempDir()
 	dbPath := filepath.Join(tempDir, "test_sessions.db")
 
-	// 1. Fresh database creation initializes to CurrentSchemaVersion (2)
+	// 1. Fresh database creation initializes to CurrentSchemaVersion.
 	store, err := session.NewStore(dbPath)
 	if err != nil {
 		t.Fatalf("failed to create fresh store: %v", err)
@@ -84,7 +85,7 @@ CREATE TABLE usage (id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NU
 	}
 	_ = db.Close()
 
-	// Opening with NewStore should migrate from V1 to V2
+	// Opening with NewStore should migrate from V1.
 	store, err := session.NewStore(dbPath)
 	if err != nil {
 		t.Fatalf("failed to open and migrate V1 database: %v", err)
@@ -115,6 +116,20 @@ CREATE TABLE usage (id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NU
 	})
 	if err != nil {
 		t.Fatalf("failed to save compaction after migration: %v", err)
+	}
+	usage := agent.Usage{
+		InputTokens: 10, OutputTokens: 2, CompactionTokens: 12,
+		UnpricedCalls: 1, UnpricedCompactions: 1,
+	}
+	if err := store.SaveUsageDelta(ctx, sessID, "claude-sonnet-5-5", usage); err != nil {
+		t.Fatal(err)
+	}
+	resumed, err := session.LoadResumedSession(ctx, store, sessID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resumed.TotalUsage != usage {
+		t.Fatalf("expected compaction usage %+v after resume, got %+v", usage, resumed.TotalUsage)
 	}
 }
 

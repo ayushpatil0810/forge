@@ -82,11 +82,24 @@ type CheckpointCreatedPayload struct {
 }
 
 type UsageUpdatedPayload struct {
-	InputTokens      int     `json:"inputTokens"`
-	OutputTokens     int     `json:"outputTokens"`
-	Cost             float64 `json:"cost"`
-	CompactionTokens int     `json:"compactionTokens,omitempty"`
-	CompactionCost   float64 `json:"compactionCost,omitempty"`
+	InputTokens         int     `json:"inputTokens"`
+	OutputTokens        int     `json:"outputTokens"`
+	Cost                float64 `json:"cost"`
+	UnpricedCalls       int     `json:"unpricedCalls,omitempty"`
+	CompactionTokens    int     `json:"compactionTokens,omitempty"`
+	CompactionCost      float64 `json:"compactionCost,omitempty"`
+	UnpricedCompactions int     `json:"unpricedCompactions,omitempty"`
+}
+
+func (u UsageUpdatedPayload) Delta(previous UsageUpdatedPayload) UsageUpdatedPayload {
+	u.InputTokens -= previous.InputTokens
+	u.OutputTokens -= previous.OutputTokens
+	u.Cost -= previous.Cost
+	u.UnpricedCalls -= previous.UnpricedCalls
+	u.CompactionTokens -= previous.CompactionTokens
+	u.CompactionCost -= previous.CompactionCost
+	u.UnpricedCompactions -= previous.UnpricedCompactions
+	return u
 }
 
 type ErrorPayload struct {

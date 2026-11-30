@@ -118,7 +118,10 @@ func LoadResumedSession(ctx context.Context, store *Store, sessionID string) (*R
 	}
 
 	checkpoints, _ := store.GetCheckpoints(ctx, sessionID)
-	usageList, _ := store.GetUsage(ctx, sessionID)
+	usageList, err := store.GetUsage(ctx, sessionID)
+	if err != nil {
+		return nil, err
+	}
 	compactions, _ := store.GetCompactions(ctx, sessionID)
 
 	var total agent.Usage
@@ -126,6 +129,16 @@ func LoadResumedSession(ctx context.Context, store *Store, sessionID string) (*R
 		total.Cost += u.Cost
 		total.InputTokens += u.InputTokens
 		total.OutputTokens += u.OutputTokens
+		if u.Unpriced {
+			total.UnpricedCalls++
+		}
+		if u.Compaction {
+			total.CompactionTokens += u.InputTokens + u.OutputTokens
+			total.CompactionCost += u.Cost
+			if u.Unpriced {
+				total.UnpricedCompactions++
+			}
+		}
 	}
 
 	// Synthesize interrupted tool calls if dangling

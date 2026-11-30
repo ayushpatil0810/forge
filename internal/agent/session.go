@@ -78,7 +78,7 @@ type Session interface {
 	// UncompactAfter reverts any compactions created after targetTime (e.g. during /undo).
 	UncompactAfter(targetTime time.Time) error
 	// SetBudget dynamically updates the run token or cost budget (e.g. via /budget command).
-	SetBudget(maxCost float64, maxTokens int)
+	SetBudget(maxCost float64, maxTokens int) error
 	// History returns a copy of the active in-memory history (uncompacted transcript).
 	History() []llm.Message
 	// ModelView returns a copy of the compacted history sent to the model.
@@ -91,8 +91,8 @@ type Session interface {
 	Checkpointer() Checkpointer
 	// PolicySet returns the active policy rules, if configured.
 	PolicySet() *policy.PolicySet
-	// SetProvider updates the active model and context window between turns.
-	SetProvider(p llm.Provider, window int) error
+	// SetProvider updates the active model, context window and prices between turns.
+	SetProvider(p llm.Provider, window int, price llm.PriceInfo) error
 	// Resume replaces the conversation between turns, retaining workspace tools and policies.
 	Resume(state ResumeState) error
 	// Close cancels, waits for the turn to stop, then closes Events.
@@ -105,6 +105,7 @@ type ResumeState struct {
 	Compactions   []CompactionRecord
 	Provider      llm.Provider
 	ContextWindow int
+	Price         llm.PriceInfo
 	Usage         Usage
 }
 
@@ -139,6 +140,7 @@ type Config struct {
 	IsHeadless         bool
 	AutoApprove        bool
 	ContextWindow      int
+	Price              llm.PriceInfo
 	AutoCompact        bool
 	NoAutoCompact      bool
 	Tier1Threshold     float64
