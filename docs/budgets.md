@@ -8,8 +8,8 @@ Forge provides run-scoped token and monetary cost budgets to prevent runaway age
 
 | Flag | Type | Description |
 | :--- | :--- | :--- |
-| `--max-cost <USD>` | `float` | Hard monetary spend ceiling for the session (e.g. `--max-cost 2.50`). |
-| `--max-tokens <int>` | `integer` | Hard total token ceiling (input + output + compaction) for the session. |
+| `--max-cost <USD>` | `float` | Spend limit checked between model requests (e.g. `--max-cost 2.50`). |
+| `--max-tokens <int>` | `integer` | Total token limit, including summarization, checked between model requests. |
 
 ---
 
@@ -30,9 +30,11 @@ Budgets can be configured globally in `~/.config/forge/config.json` or locally i
 
 ## Unknown Pricing Safety Check (Exit Code 2)
 
-If `--max-cost` is configured or passed via CLI, Forge requires model pricing to be known.
-- If pricing is unknown (e.g., custom model or unsupported provider without saved `price_in` / `price_out`), Forge refuses to start and exits immediately with **Exit Code 2** (`usage_error`).
-- **Fix**: Save model pricing using the setup screen, `/model`, or configure `models.<provider>/<model>.price_in` and `price_out` in `~/.config/forge/config.json`.
+Forge calculates cost from the input and output tokens the provider reports. Prices are in USD per million tokens. Saved rates override the corresponding catalog rates, and the catalog fills in missing rates for known models. A custom hosted model needs both rates to use a money limit.
+
+When a cost budget is configured, Forge exits with **Exit Code 2** if the starting model lacks pricing. Interactive model switches and `/budget` also check that pricing is available. Without a cost budget, Forge can use an unpriced model and displays the cost as `n/a`. In JSON usage, `unpricedCalls` counts responses with unknown costs and `cost` is the subtotal of priced responses.
+
+Set `models.<provider>/<model>.price_in` and `price_out` in `~/.forge/config.json` or enter the rates in setup. Historical cost records keep their saved amounts.
 
 ---
 
@@ -41,9 +43,8 @@ If `--max-cost` is configured or passed via CLI, Forge requires model pricing to
 1. **Pre-Call Check**: Before every model call (main turn or summarization), Forge verifies that the current cumulative spend does not exceed the limit. If already exceeded, the call is blocked immediately.
 2. **Turn Completion & Overshoot**: When an in-flight API call finishes and its usage exceeds the budget limit:
    - The response is received and recorded cleanly.
-   - Any completed tool call results are processed so history remains valid and checkpoints are preserved.
-   - Forge then halts the session with `budget_exceeded` before making any subsequent model calls.
-   - *Why overshoot is permitted*: Halting mid-stream would drop in-flight tokens and leave orphaned tool calls that invalidate the session transcript.
+   - Forge halts the session with `budget_exceeded` before requesting another response. This includes a summarization call that reaches the limit.
+   - If a billable response provides no token counts, the cost budget stops the run because Forge cannot verify the spend.
 3. **80% Warning**: When cumulative usage crosses 80% of the configured budget, Forge emits a warning notice in the TUI or event stream.
 4. **Exit Code 5 in Headless Mode**: When running headlessly (`forge run`), hitting a budget causes Forge to terminate with **Exit Code 5** (`budget_exceeded`), outputting JSON metadata indicating token and cost totals.
 
@@ -51,12 +52,7 @@ If `--max-cost` is configured or passed via CLI, Forge requires model pricing to
 
 ## Interactive TUI Commands
 
-- **/cost**: Displays a comprehensive breakdown of session spend:
-  - Input tokens and cost
-  - Output tokens and cost
-  - Compaction tokens and cost
-  - Total cumulative cost and remaining budget
-  - Built-in pricing disclaimer note if pricing is derived from the static catalog.
+- **/cost** shows the session's input and output tokens, the compaction subset, and total cost. Remaining budget reflects usage during the current run. Forge flags active rates from the built-in catalog as estimates.
 - **/budget [amount]**: Dynamically inspects or raises the active budget without restarting Forge (e.g. `/budget 10.00` or `/budget 200k`). Every budget change is recorded to the tamper-evident audit log.
 - **Status Footer**: Real-time budget progress is visible in the status bar:
   - Cost budget: `$2.50/$10.00`

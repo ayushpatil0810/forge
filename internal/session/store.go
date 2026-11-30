@@ -28,15 +28,16 @@ type SessionRecord struct {
 }
 
 type SessionSummary struct {
-	ID           string    `json:"id"`
-	Workspace    string    `json:"workspace"`
-	Provider     string    `json:"provider"`
-	Model        string    `json:"model"`
-	Title        string    `json:"title"`
-	CreatedAt    time.Time `json:"created_at"`
-	UpdatedAt    time.Time `json:"updated_at"`
-	MessageCount int       `json:"message_count"`
-	TotalCost    float64   `json:"total_cost"`
+	ID            string    `json:"id"`
+	Workspace     string    `json:"workspace"`
+	Provider      string    `json:"provider"`
+	Model         string    `json:"model"`
+	Title         string    `json:"title"`
+	CreatedAt     time.Time `json:"created_at"`
+	UpdatedAt     time.Time `json:"updated_at"`
+	MessageCount  int       `json:"message_count"`
+	TotalCost     float64   `json:"total_cost"`
+	UnpricedCalls int       `json:"unpriced_calls,omitempty"`
 }
 
 type MessageRecord struct {
@@ -75,6 +76,8 @@ type UsageRecord struct {
 	InputTokens  int       `json:"input_tokens"`
 	OutputTokens int       `json:"output_tokens"`
 	Cost         float64   `json:"cost"`
+	Unpriced     bool      `json:"unpriced,omitempty"`
+	Compaction   bool      `json:"compaction,omitempty"`
 	CreatedAt    time.Time `json:"created_at"`
 }
 
@@ -275,33 +278,17 @@ func (s *Store) ListSessions(ctx context.Context, workspace string, all bool) ([
 		return nil, err
 	}
 
-	var rows *sql.Rows
-	if all || workspace == "" {
-		query := `
-			SELECT s.id, s.workspace, s.provider, s.model, s.title, s.created_at, s.updated_at,
-			       COUNT(DISTINCT m.id) as msg_count,
-			       COALESCE(SUM(u.cost), 0.0) as total_cost
-			FROM sessions s
-			LEFT JOIN messages m ON s.id = m.session_id
-			LEFT JOIN usage u ON s.id = u.session_id
-			GROUP BY s.id
-			ORDER BY s.updated_at DESC
-		`
-		rows, err = db.QueryContext(ctx, query)
-	} else {
-		query := `
-			SELECT s.id, s.workspace, s.provider, s.model, s.title, s.created_at, s.updated_at,
-			       COUNT(DISTINCT m.id) as msg_count,
-			       COALESCE(SUM(u.cost), 0.0) as total_cost
-			FROM sessions s
-			LEFT JOIN messages m ON s.id = m.session_id
-			LEFT JOIN usage u ON s.id = u.session_id
-			WHERE s.workspace = ?
-			GROUP BY s.id
-			ORDER BY s.updated_at DESC
-		`
-		rows, err = db.QueryContext(ctx, query, workspace)
+	query := `SELECT s.id, s.workspace, s.provider, s.model, s.title, s.created_at, s.updated_at,
+		(SELECT COUNT(*) FROM messages m WHERE m.session_id = s.id),
+		COALESCE((SELECT SUM(u.cost) FROM usage u WHERE u.session_id = s.id), 0.0),
+		COALESCE((SELECT SUM(u.unpriced) FROM usage u WHERE u.session_id = s.id), 0)
+		FROM sessions s`
+	var args []any
+	if !all && workspace != "" {
+		query += " WHERE s.workspace = ?"
+		args = append(args, workspace)
 	}
+	rows, err := db.QueryContext(ctx, query+" ORDER BY s.updated_at DESC", args...)
 
 	if err != nil {
 		return nil, err
@@ -321,6 +308,7 @@ func (s *Store) ListSessions(ctx context.Context, workspace string, all bool) ([
 			&sum.UpdatedAt,
 			&sum.MessageCount,
 			&sum.TotalCost,
+			&sum.UnpricedCalls,
 		); err != nil {
 			return nil, err
 		}
@@ -544,16 +532,28 @@ func (s *Store) SaveUsage(ctx context.Context, u UsageRecord) error {
 	if err != nil {
 		return err
 	}
-	query := `INSERT INTO usage (session_id, model, input_tokens, output_tokens, cost, created_at) VALUES (?, ?, ?, ?, ?, ?)`
+	query := `INSERT INTO usage (session_id, model, input_tokens, output_tokens, cost, unpriced, compaction, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
 	_, err = db.ExecContext(ctx, query,
 		u.SessionID,
 		u.Model,
 		u.InputTokens,
 		u.OutputTokens,
 		u.Cost,
+		u.Unpriced,
+		u.Compaction,
 		u.CreatedAt.UTC(),
 	)
 	return err
+}
+
+// SaveUsageDelta stores the usage added by a single UsageUpdated event.
+func (s *Store) SaveUsageDelta(ctx context.Context, sessionID, model string, delta agent.Usage) error {
+	return s.SaveUsage(ctx, UsageRecord{
+		SessionID: sessionID, Model: model,
+		InputTokens: delta.InputTokens, OutputTokens: delta.OutputTokens, Cost: delta.Cost,
+		Unpriced: delta.UnpricedCalls > 0, Compaction: delta.CompactionTokens > 0 || delta.UnpricedCompactions > 0,
+		CreatedAt: time.Now(),
+	})
 }
 
 // GetUsage retrieves all usage segments for a session.
@@ -562,7 +562,7 @@ func (s *Store) GetUsage(ctx context.Context, sessionID string) ([]UsageRecord, 
 	if err != nil {
 		return nil, err
 	}
-	query := `SELECT id, session_id, model, input_tokens, output_tokens, cost, created_at FROM usage WHERE session_id = ? ORDER BY id ASC`
+	query := `SELECT id, session_id, model, input_tokens, output_tokens, cost, unpriced, compaction, created_at FROM usage WHERE session_id = ? ORDER BY id ASC`
 	rows, err := db.QueryContext(ctx, query, sessionID)
 	if err != nil {
 		return nil, err
@@ -572,7 +572,7 @@ func (s *Store) GetUsage(ctx context.Context, sessionID string) ([]UsageRecord, 
 	var usages []UsageRecord
 	for rows.Next() {
 		var u UsageRecord
-		if err := rows.Scan(&u.ID, &u.SessionID, &u.Model, &u.InputTokens, &u.OutputTokens, &u.Cost, &u.CreatedAt); err != nil {
+		if err := rows.Scan(&u.ID, &u.SessionID, &u.Model, &u.InputTokens, &u.OutputTokens, &u.Cost, &u.Unpriced, &u.Compaction, &u.CreatedAt); err != nil {
 			return nil, err
 		}
 		usages = append(usages, u)

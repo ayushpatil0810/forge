@@ -170,6 +170,21 @@ func TestTUI_ModelSwitch_ApproachingWindowWarning(t *testing.T) {
 	if !strings.Contains(viewForced, "Switched active model to gpt-4o") {
 		t.Fatalf("expected forced switch to succeed, got:\n%s", viewForced)
 	}
+	if !m.price.Known || m.price.InputPrice != 2.50 || m.price.OutputPrice != 10 {
+		t.Fatalf("expected the selected model's catalog prices, got %+v", m.price)
+	}
+	m.textarea.SetValue("/model fixture-unpriced")
+	newM, _ = m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	m = newM.(Model)
+	if m.modelName != "fixture-unpriced" || m.price.Known {
+		t.Fatalf("expected the selected model to have unknown pricing, got %s %+v", m.modelName, m.price)
+	}
+	m.textarea.SetValue("/cost")
+	newM, _ = m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	m = newM.(Model)
+	if !strings.Contains(StripANSI(m.View()), "Total Cost:        n/a") {
+		t.Fatal("expected /cost to display unknown pricing as n/a")
+	}
 }
 
 func TestTUI_Command_Compact(t *testing.T) {

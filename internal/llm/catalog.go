@@ -1,6 +1,9 @@
 package llm
 
-import "strings"
+import (
+	"math"
+	"strings"
+)
 
 // ContextInfo encapsulates resolved context window details.
 type ContextInfo struct {
@@ -19,6 +22,10 @@ type PriceInfo struct {
 	Source      string  `json:"source"` // "user_config", "catalog", "unknown"
 	Known       bool    `json:"known"`
 	Note        string  `json:"note,omitempty"`
+}
+
+func (p PriceInfo) Cost(inputTokens, outputTokens int) float64 {
+	return (float64(inputTokens)/1_000_000)*p.InputPrice + (float64(outputTokens)/1_000_000)*p.OutputPrice
 }
 
 // Global static catalog map by provider and model ID (lowercase).
@@ -100,27 +107,30 @@ func ResolveContextInfo(provider, model string, overrideWindow, userConfigWindow
 // 2. Existing catalog (with catalog warning note)
 // 3. Unknown
 func ResolvePriceInfo(provider, model string, userConfigInput, userConfigOutput float64) PriceInfo {
-	if userConfigInput > 0 || userConfigOutput > 0 {
-		return PriceInfo{InputPrice: userConfigInput, OutputPrice: userConfigOutput, Source: "user_config", Known: true}
-	}
-	if info, ok := LookupCatalog(provider, model); ok {
-		provKey := strings.ToLower(strings.TrimSpace(provider))
-		if info.InputPrice > 0 || info.OutputPrice > 0 {
-			return PriceInfo{
-				InputPrice:  info.InputPrice,
-				OutputPrice: info.OutputPrice,
-				Source:      "catalog",
-				Known:       true,
-				Note:        CatalogPriceNote,
-			}
-		}
-		if provKey == "ollama" || provKey == "lmstudio" || provKey == "mock" {
-			return PriceInfo{InputPrice: 0, OutputPrice: 0, Source: "catalog", Known: true}
-		}
-	}
 	provKey := strings.ToLower(strings.TrimSpace(provider))
-	if provKey == "ollama" || provKey == "lmstudio" || provKey == "mock" {
-		return PriceInfo{InputPrice: 0, OutputPrice: 0, Source: "catalog", Known: true}
+	info, catalog := staticCatalog[provKey][strings.ToLower(strings.TrimSpace(model))]
+	free := provKey == "ollama" || provKey == "lmstudio" || provKey == "mock"
+	price := PriceInfo{InputPrice: info.InputPrice, OutputPrice: info.OutputPrice, Source: "catalog", Known: catalog || free}
+	if catalog && !free {
+		price.Note = CatalogPriceNote
 	}
-	return PriceInfo{InputPrice: 0, OutputPrice: 0, Source: "unknown", Known: false}
+	// shortcut: zero means unset in saved prices, distinguish explicit zero when config can represent it.
+	inputSaved := userConfigInput > 0 && !math.IsInf(userConfigInput, 0)
+	outputSaved := userConfigOutput > 0 && !math.IsInf(userConfigOutput, 0)
+	if inputSaved {
+		price.InputPrice = userConfigInput
+	}
+	if outputSaved {
+		price.OutputPrice = userConfigOutput
+	}
+	if inputSaved || outputSaved {
+		price.Source = "user_config"
+	}
+	if inputSaved && outputSaved {
+		price.Known, price.Note = true, ""
+	}
+	if !price.Known {
+		return PriceInfo{Source: "unknown"}
+	}
+	return price
 }

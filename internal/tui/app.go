@@ -159,9 +159,11 @@ type Model struct {
 	turnPending      bool
 	manualCompaction bool
 	renderPending    bool
-	inputTokens      int
-	outputTokens     int
-	cost             float64
+	usage            agent.Usage
+	runCost          float64
+	runTokens        int
+	runCostUnknown   bool
+	price            llm.PriceInfo
 	providerName     string
 	modelName        string
 	baseURL          string
@@ -186,8 +188,6 @@ type Model struct {
 	contextWindowOverride int
 	maxCostBudget         float64
 	maxTokensBudget       int
-	compactionTokens      int
-	compactionCost        float64
 	pendingModelSwitch    string
 }
 
@@ -249,6 +249,10 @@ func (m *Model) SetProviderInfo(provider, model string) {
 	m.modelName = model
 }
 
+func (m *Model) SetPriceInfo(price llm.PriceInfo) {
+	m.price = price
+}
+
 func (m *Model) SetBaseURL(url string) {
 	m.baseURL = url
 }
@@ -272,23 +276,38 @@ func (m *Model) applyWizardSelection() {
 		m.items = append(m.items, errorMessage{text: "Enter a model ID before continuing."})
 		return
 	}
-	cw := m.wizard.ContextWindow()
-	if err := m.switchModel(provider, model, m.modelWindow(provider, model, cw)); err != nil {
+	edits := config.UserModelEntry{ContextWindow: m.wizard.ContextWindow(), PriceIn: m.wizard.PriceIn(), PriceOut: m.wizard.PriceOut()}
+	window, price, err := m.modelMetadata(provider, model, edits)
+	if err == nil {
+		err = m.switchModel(provider, model, window, price)
+	}
+	if err != nil {
 		m.items = append(m.items, errorMessage{text: err.Error()})
 		return
 	}
-	if err := config.SaveUserModel(provider, model, m.baseURL, cw, m.wizard.PriceIn(), m.wizard.PriceOut()); err != nil {
+	if err := config.SaveUserModel(provider, model, m.baseURL, edits.ContextWindow, edits.PriceIn, edits.PriceOut); err != nil {
 		m.items = append(m.items, errorMessage{text: "Model changed for this session. Could not save the selection: " + err.Error()})
 	}
 	m.setupRequired = false
 }
 
-func (m *Model) modelWindow(provider, model string, userWindow int) int {
-	if userWindow <= 0 && m.contextWindowOverride <= 0 {
-		cfg, _ := config.Load(config.LoadOptions{WorkspaceRoot: m.workspaceRoot})
-		userWindow = cfg.Models[config.ModelKey(provider, model)].ContextWindow
+func (m *Model) modelMetadata(provider, model string, edits config.UserModelEntry) (int, llm.PriceInfo, error) {
+	cfg, err := config.Load(config.LoadOptions{WorkspaceRoot: m.workspaceRoot})
+	if err != nil {
+		return 0, llm.PriceInfo{}, err
 	}
-	return llm.ResolveContextInfo(provider, model, m.contextWindowOverride, userWindow, 0).Window
+	entry := cfg.Models[config.ModelKey(provider, model)]
+	if edits.ContextWindow > 0 {
+		entry.ContextWindow = edits.ContextWindow
+	}
+	if edits.PriceIn > 0 {
+		entry.PriceIn = edits.PriceIn
+	}
+	if edits.PriceOut > 0 {
+		entry.PriceOut = edits.PriceOut
+	}
+	window := llm.ResolveContextInfo(provider, model, m.contextWindowOverride, entry.ContextWindow, 0).Window
+	return window, llm.ResolvePriceInfo(provider, model, entry.PriceIn, entry.PriceOut), nil
 }
 
 func openModel(provider, model, baseURL string) (llm.Provider, error) {
@@ -296,7 +315,7 @@ func openModel(provider, model, baseURL string) (llm.Provider, error) {
 	return llm.NewProvider(llm.ProviderConfig{Provider: provider, Model: model, BaseURL: baseURL, APIKey: cred.Key})
 }
 
-func (m *Model) switchModel(provider, model string, window int) error {
+func (m *Model) switchModel(provider, model string, window int, price llm.PriceInfo) error {
 	baseURL := ""
 	if strings.EqualFold(provider, m.providerName) {
 		baseURL = m.baseURL
@@ -305,10 +324,11 @@ func (m *Model) switchModel(provider, model string, window int) error {
 	if err != nil {
 		return err
 	}
-	if err := m.session.SetProvider(p, window); err != nil {
+	if err := m.session.SetProvider(p, window, price); err != nil {
 		return err
 	}
 	m.SetProviderInfo(provider, model)
+	m.SetPriceInfo(price)
 	m.baseURL = baseURL
 	m.contextUsage = m.session.ContextUsage()
 	m.pendingModelSwitch = ""
@@ -338,14 +358,19 @@ func (m *Model) resumeSession(id string) error {
 	if err != nil {
 		return err
 	}
+	window, price, err := m.modelMetadata(m.providerName, data.Session.Model, config.UserModelEntry{})
+	if err != nil {
+		return err
+	}
 	state := agent.ResumeState{
 		ID: id, History: data.History, Compactions: data.Compactions,
-		Provider: p, ContextWindow: m.modelWindow(m.providerName, data.Session.Model, 0), Usage: data.TotalUsage,
+		Provider: p, ContextWindow: window, Price: price, Usage: data.TotalUsage,
 	}
 	if err := m.session.Resume(state); err != nil {
 		return err
 	}
 	m.modelName = data.Session.Model
+	m.SetPriceInfo(price)
 	m.contextUsage = m.session.ContextUsage()
 	m.pendingModelSwitch = ""
 	m.currentResponse = ""
@@ -380,11 +405,7 @@ func (m *Model) SetSecurityNotices(notices []string) {
 func (m *Model) RestoreSession(data *session.ResumedSessionData) {
 	m.items = nil
 	m.toolCards = make(map[string]*ToolCard)
-	m.cost = data.TotalUsage.Cost
-	m.inputTokens = data.TotalUsage.InputTokens
-	m.outputTokens = data.TotalUsage.OutputTokens
-	m.compactionTokens = data.TotalUsage.CompactionTokens
-	m.compactionCost = data.TotalUsage.CompactionCost
+	m.usage = data.TotalUsage
 
 	for _, msg := range data.Messages {
 		switch msg.Role {
@@ -857,7 +878,6 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					savedCW := "unknown"
 					savedPIn := "unknown"
 					savedPOut := "unknown"
-					var userPI, userPO float64
 					key := config.ModelKey(m.providerName, m.modelName)
 					if userCfg.Models != nil {
 						if entry, ok := userCfg.Models[key]; ok {
@@ -865,34 +885,35 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 								savedCW = fmt.Sprintf("%d tokens", entry.ContextWindow)
 							}
 							if entry.PriceIn > 0 {
-								userPI = entry.PriceIn
-								savedPIn = fmt.Sprintf("$%.2f / M tokens", userPI)
+								savedPIn = fmt.Sprintf("$%.2f / M tokens", entry.PriceIn)
 							}
 							if entry.PriceOut > 0 {
-								userPO = entry.PriceOut
-								savedPOut = fmt.Sprintf("$%.2f / M tokens", userPO)
+								savedPOut = fmt.Sprintf("$%.2f / M tokens", entry.PriceOut)
 							}
 						}
 					}
-					effectivePrice := llm.ResolvePriceInfo(m.providerName, m.modelName, userPI, userPO)
-
 					msg := fmt.Sprintf("Active model: %s (provider: %s)\nSaved context window: %s\nSaved input price: %s\nSaved output price: %s",
 						m.modelName, m.providerName, savedCW, savedPIn, savedPOut)
-					if effectivePrice.Note != "" {
-						msg += fmt.Sprintf("\nNote: %s", effectivePrice.Note)
+					if m.price.Note != "" {
+						msg += fmt.Sprintf("\nNote: %s", m.price.Note)
 					}
 					msg += "\nType /model <id> and use the exact model ID from your provider."
 					m.items = append(m.items, systemMessage{text: msg})
 				} else {
 					targetModel := parts[1]
-					targetWindow := m.modelWindow(m.providerName, targetModel, 0)
+					targetWindow, price, err := m.modelMetadata(m.providerName, targetModel, config.UserModelEntry{})
+					if err != nil {
+						m.items = append(m.items, errorMessage{text: "Could not load model settings: " + err.Error()})
+						m.updateViewportContent()
+						return m, nil
+					}
 					u := m.session.ContextUsage()
 					approxTokens := u.Used
 					if approxTokens == 0 {
 						approxTokens = m.contextUsage.Used
 					}
 					if approxTokens == 0 {
-						approxTokens = m.inputTokens + m.outputTokens
+						approxTokens = m.usage.InputTokens + m.usage.OutputTokens
 					}
 					forced := len(parts) > 2 && parts[2] == "--force"
 					if targetWindow > 0 {
@@ -908,7 +929,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 							return m, nil
 						}
 					}
-					if err := m.switchModel(m.providerName, targetModel, targetWindow); err != nil {
+					if err := m.switchModel(m.providerName, targetModel, targetWindow, price); err != nil {
 						m.items = append(m.items, errorMessage{text: "Could not switch model: " + err.Error()})
 					} else {
 						m.items = append(m.items, systemMessage{text: fmt.Sprintf("Switched active model to %s.", targetModel)})
@@ -940,25 +961,21 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				sb.WriteString("Session Usage & Cost:\n")
 				fmt.Fprintf(&sb, "• Input Tokens:      %d\n", u.InputTokens)
 				fmt.Fprintf(&sb, "• Output Tokens:     %d\n", u.OutputTokens)
-				if u.CompactionTokens > 0 || u.CompactionCost > 0 {
+				if u.CompactionTokens > 0 || u.UnpricedCompactions > 0 {
 					fmt.Fprintf(&sb, "• Compaction Tokens: %d\n", u.CompactionTokens)
-					fmt.Fprintf(&sb, "• Compaction Cost:   $%.4f\n", u.CompactionCost)
+					fmt.Fprintf(&sb, "• Compaction Cost:   %s\n", agent.FormatCost(u.CompactionCost, u.UnpricedCompactions > 0))
 				}
-				fmt.Fprintf(&sb, "• Total Tokens:      %d\n", u.InputTokens+u.OutputTokens+u.CompactionTokens)
-				fmt.Fprintf(&sb, "• Total Cost:        $%.4f\n", u.Cost)
+				fmt.Fprintf(&sb, "• Total Tokens:      %d\n", u.InputTokens+u.OutputTokens)
+				fmt.Fprintf(&sb, "• Total Cost:        %s\n", agent.FormatCost(u.Cost, u.UnpricedCalls > 0 || m.price.Source == "unknown"))
+				if m.price.Note != "" {
+					fmt.Fprintln(&sb, m.price.Note)
+				}
 				if m.maxCostBudget > 0 {
-					rem := m.maxCostBudget - u.Cost
-					if rem < 0 {
-						rem = 0
-					}
-					fmt.Fprintf(&sb, "• Cost Budget:       $%.2f (remaining: $%.4f)\n", m.maxCostBudget, rem)
+					remaining := agent.FormatCost(max(0, m.maxCostBudget-m.runCost), m.runCostUnknown)
+					fmt.Fprintf(&sb, "• Cost Budget:       $%.2f (remaining: %s)\n", m.maxCostBudget, remaining)
 				}
 				if m.maxTokensBudget > 0 {
-					tot := u.InputTokens + u.OutputTokens + u.CompactionTokens
-					rem := m.maxTokensBudget - tot
-					if rem < 0 {
-						rem = 0
-					}
+					rem := max(0, m.maxTokensBudget-m.runTokens)
 					fmt.Fprintf(&sb, "• Token Budget:      %d (remaining: %d)\n", m.maxTokensBudget, rem)
 				}
 				m.items = append(m.items, systemMessage{text: strings.TrimSpace(sb.String())})
@@ -975,18 +992,18 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				} else {
 					arg := strings.TrimPrefix(parts[1], "$")
 					if val, err := strconv.ParseFloat(arg, 64); err == nil {
-						if strings.Contains(parts[1], ".") || strings.HasPrefix(parts[1], "$") {
-							m.session.SetBudget(val, 0)
-							m.maxCostBudget = val
-							m.items = append(m.items, systemMessage{text: fmt.Sprintf("Cost budget set to $%.2f for this session.", val)})
-						} else if val > 1000 {
-							m.session.SetBudget(0, int(val))
-							m.maxTokensBudget = int(val)
-							m.items = append(m.items, systemMessage{text: fmt.Sprintf("Token budget set to %d tokens for this session.", int(val))})
+						cost, tokens := val, 0
+						if val > 1000 && !strings.Contains(parts[1], ".") && !strings.HasPrefix(parts[1], "$") {
+							cost, tokens = 0, int(val)
+						}
+						if err := m.session.SetBudget(cost, tokens); err != nil {
+							m.items = append(m.items, errorMessage{text: err.Error()})
+						} else if tokens > 0 {
+							m.maxTokensBudget = tokens
+							m.items = append(m.items, systemMessage{text: fmt.Sprintf("Token budget set to %d tokens for this session.", tokens)})
 						} else {
-							m.session.SetBudget(val, 0)
-							m.maxCostBudget = val
-							m.items = append(m.items, systemMessage{text: fmt.Sprintf("Cost budget set to $%.2f for this session.", val)})
+							m.maxCostBudget = cost
+							m.items = append(m.items, systemMessage{text: fmt.Sprintf("Cost budget set to $%.2f for this session.", cost)})
 						}
 					} else {
 						m.items = append(m.items, errorMessage{text: fmt.Sprintf("Invalid budget amount %q", parts[1])})
@@ -1037,7 +1054,11 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				} else {
 					targetProvider := strings.ToLower(parts[1])
 					targetModel := config.DefaultModelForProvider(targetProvider)
-					if err := m.switchModel(targetProvider, targetModel, m.modelWindow(targetProvider, targetModel, 0)); err != nil {
+					window, price, err := m.modelMetadata(targetProvider, targetModel, config.UserModelEntry{})
+					if err == nil {
+						err = m.switchModel(targetProvider, targetModel, window, price)
+					}
+					if err != nil {
 						m.items = append(m.items, errorMessage{text: "Could not switch provider: " + err.Error()})
 					} else {
 						m.items = append(m.items, systemMessage{text: fmt.Sprintf("Switched active provider to %s (default model: %s).", targetProvider, targetModel)})
@@ -1246,23 +1267,16 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 		case agent.EventUsageUpdated:
 			if ev.Usage != nil {
-				inputTokens := ev.Usage.InputTokens - m.inputTokens
-				outputTokens := ev.Usage.OutputTokens - m.outputTokens
-				cost := ev.Usage.Cost - m.cost
-				m.inputTokens = ev.Usage.InputTokens
-				m.outputTokens = ev.Usage.OutputTokens
-				m.cost = ev.Usage.Cost
-				m.compactionTokens = ev.Usage.CompactionTokens
-				m.compactionCost = ev.Usage.CompactionCost
+				delta := ev.Usage.Delta(m.usage)
+				m.usage = *ev.Usage
+				m.runCost += delta.Cost
+				m.runTokens += delta.InputTokens + delta.OutputTokens
+				m.runCostUnknown = m.runCostUnknown || delta.UnpricedCalls > 0
 				if m.store != nil && !m.noSession {
-					_ = m.store.SaveUsage(context.Background(), session.UsageRecord{
-						SessionID:    m.session.ID(),
-						Model:        m.modelName,
-						InputTokens:  inputTokens,
-						OutputTokens: outputTokens,
-						Cost:         cost,
-						CreatedAt:    time.Now(),
-					})
+					if err := m.store.SaveUsageDelta(context.Background(), m.session.ID(), m.modelName, delta); err != nil {
+						m.items = append(m.items, errorMessage{text: "Could not save usage: " + err.Error()})
+						m.updateViewportContent()
+					}
 				}
 			}
 
@@ -1306,7 +1320,11 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.activityLabel = "Ready"
 			if ev.Done != nil && ev.Done.Reason == "budget_exceeded" {
 				m.activityLabel = "Budget exceeded"
-				m.items = append(m.items, errorMessage{text: fmt.Sprintf("Budget exceeded: spent $%.4f. Use /budget <amount> to raise the budget for this session, or Ctrl+C to quit.", m.cost)})
+				if m.runCostUnknown && m.maxCostBudget > 0 {
+					m.items = append(m.items, errorMessage{text: "Cost budget stopped this run because the response cost could not be verified."})
+				} else {
+					m.items = append(m.items, errorMessage{text: "Budget exceeded. Use /budget <amount> to raise the budget for this run."})
+				}
 			}
 			if m.currentResponse != "" {
 				if ev.Done != nil && ev.Done.Reason == "cancelled" {
@@ -1535,10 +1553,12 @@ func (m Model) View() string {
 	}
 
 	costInfo := ""
-	if m.providerName == "ollama" || m.providerName == "lmstudio" {
+	if m.usage.UnpricedCalls > 0 || m.price.Source == "unknown" {
+		costInfo = " (cost n/a)"
+	} else if m.usage.Cost > 0 {
+		costInfo = fmt.Sprintf(" (%s)", agent.FormatCost(m.usage.Cost, false))
+	} else if m.providerName == "ollama" || m.providerName == "lmstudio" {
 		costInfo = " (local)"
-	} else if m.cost > 0 {
-		costInfo = fmt.Sprintf(" ($%.4f)", m.cost)
 	}
 
 	var modeInfo string
@@ -1564,10 +1584,13 @@ func (m Model) View() string {
 
 	budgetInfo := ""
 	if m.maxCostBudget > 0 {
-		budgetInfo = fmt.Sprintf("%s$%.2f/$%.2f", sep, m.cost, m.maxCostBudget)
+		spent := fmt.Sprintf("$%.2f", m.runCost)
+		if m.runCostUnknown {
+			spent = "n/a"
+		}
+		budgetInfo = fmt.Sprintf("%s%s/$%.2f", sep, spent, m.maxCostBudget)
 	} else if m.maxTokensBudget > 0 {
-		toks := m.inputTokens + m.outputTokens + m.compactionTokens
-		budgetInfo = fmt.Sprintf("%s%s/%s tok", sep, formatTokenCount(toks), formatTokenCount(m.maxTokensBudget))
+		budgetInfo = fmt.Sprintf("%s%s/%s tok", sep, formatTokenCount(m.runTokens), formatTokenCount(m.maxTokensBudget))
 	}
 
 	if m.isStreaming {
@@ -1576,9 +1599,9 @@ func (m Model) View() string {
 		status = m.styles.ErrorText.Render("Press Ctrl+C again to quit")
 	} else {
 		if m.width < 70 {
-			status = m.styles.StatusBar.Render(fmt.Sprintf("%s%s%s%s%s%d/%d%s%s", modeInfo, m.modelName, sep, ctxStr, sep, m.inputTokens, m.outputTokens, costInfo, budgetInfo))
+			status = m.styles.StatusBar.Render(fmt.Sprintf("%s%s%s%s%s%d/%d%s%s", modeInfo, m.modelName, sep, ctxStr, sep, m.usage.InputTokens, m.usage.OutputTokens, costInfo, budgetInfo))
 		} else {
-			status = m.styles.StatusBar.Render(fmt.Sprintf("%s%s%s%s%s%s%stokens: %d in / %d out%s%s", modeInfo, providerInfo, branchInfo, ctxStr, sep, m.activityLabel, sep, m.inputTokens, m.outputTokens, costInfo, budgetInfo))
+			status = m.styles.StatusBar.Render(fmt.Sprintf("%s%s%s%s%s%s%stokens: %d in / %d out%s%s", modeInfo, providerInfo, branchInfo, ctxStr, sep, m.activityLabel, sep, m.usage.InputTokens, m.usage.OutputTokens, costInfo, budgetInfo))
 		}
 	}
 

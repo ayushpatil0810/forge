@@ -6,7 +6,7 @@ import (
 	"time"
 )
 
-const CurrentSchemaVersion = 2
+const CurrentSchemaVersion = 3
 
 const schemaV1 = `
 CREATE TABLE IF NOT EXISTS schema_version (
@@ -85,6 +85,11 @@ CREATE TABLE IF NOT EXISTS compactions (
 CREATE INDEX IF NOT EXISTS idx_compactions_session ON compactions(session_id);
 `
 
+const schemaV3 = `
+ALTER TABLE usage ADD COLUMN unpriced INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE usage ADD COLUMN compaction INTEGER NOT NULL DEFAULT 0;
+`
+
 func migrate(db *sql.DB) error {
 	// 1. Check if schema_version table exists
 	var tableExists int
@@ -124,6 +129,28 @@ func migrate(db *sql.DB) error {
 		if _, err := db.Exec("INSERT INTO schema_version (version, applied_at) VALUES (?, ?)", 2, time.Now().UTC()); err != nil {
 			return fmt.Errorf("recording schema version 2: %w", err)
 		}
+	}
+	if currentVersion < 3 {
+		tx, err := db.Begin()
+		if err != nil {
+			return fmt.Errorf("starting schema version 3 migration: %w", err)
+		}
+		defer func() { _ = tx.Rollback() }()
+		// Claim the migration inside the same write transaction as the schema changes.
+		result, err := tx.Exec("INSERT OR IGNORE INTO schema_version (version, applied_at) VALUES (?, ?)", 3, time.Now().UTC())
+		if err != nil {
+			return fmt.Errorf("recording schema version 3: %w", err)
+		}
+		changed, err := result.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if changed > 0 {
+			if _, err := tx.Exec(schemaV3); err != nil {
+				return fmt.Errorf("applying schema version 3: %w", err)
+			}
+		}
+		return tx.Commit()
 	}
 
 	return nil

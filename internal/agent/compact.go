@@ -405,7 +405,7 @@ func BuildCompactedHistory(history []llm.Message, boundary int, summaryText stri
 
 // GenerateSummary calls the active provider to summarize older conversation turns.
 // Enforces injection hardening, applies secret redaction, and appends deterministic facts.
-func GenerateSummary(ctx context.Context, p llm.Provider, model string, history []llm.Message, boundary int, maxTokens int, focusText string, budget *BudgetTracker) (string, int, int, float64, error) {
+func GenerateSummary(ctx context.Context, p llm.Provider, history []llm.Message, boundary int, maxTokens int, focusText string) (string, *llm.Usage, error) {
 	if boundary <= 0 || boundary > len(history) {
 		boundary = len(history)
 	}
@@ -413,13 +413,6 @@ func GenerateSummary(ctx context.Context, p llm.Provider, model string, history 
 
 	if maxTokens <= 0 {
 		maxTokens = defaultSummaryCap
-	}
-
-	// Pre-call budget check
-	if budget != nil {
-		if err := budget.CheckPreCall(); err != nil {
-			return "", 0, 0, 0, err
-		}
 	}
 
 	var sb strings.Builder
@@ -463,12 +456,11 @@ func GenerateSummary(ctx context.Context, p llm.Provider, model string, history 
 
 	ch, err := p.Stream(ctx, req)
 	if err != nil {
-		return "", 0, 0, 0, err
+		return "", nil, err
 	}
 
 	var outText strings.Builder
-	var inTok, outTok int
-	var cost float64
+	var usage *llm.Usage
 
 	for ev := range ch {
 		switch ev.Type {
@@ -476,18 +468,12 @@ func GenerateSummary(ctx context.Context, p llm.Provider, model string, history 
 			outText.WriteString(ev.Text)
 		case llm.StreamUsage:
 			if ev.Usage != nil {
-				inTok += ev.Usage.InputTokens
-				outTok += ev.Usage.OutputTokens
-				cost += ev.Usage.Cost
+				latest := *ev.Usage
+				usage = &latest
 			}
 		case llm.StreamError:
-			return "", 0, 0, 0, ev.Err
+			return RedactSecrets(outText.String()), usage, ev.Err
 		}
-	}
-
-	// Update budget tracker
-	if budget != nil && (inTok > 0 || outTok > 0 || cost > 0) {
-		budget.RecordUsage(inTok, outTok, cost, true)
 	}
 
 	rawSummary := outText.String()
@@ -497,5 +483,5 @@ func GenerateSummary(ctx context.Context, p llm.Provider, model string, history 
 	facts := ExtractDeterministicFacts(history, boundary)
 	finalSummary := redactedSummary + facts
 
-	return finalSummary, inTok, outTok, cost, nil
+	return finalSummary, usage, nil
 }

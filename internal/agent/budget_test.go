@@ -2,6 +2,7 @@ package agent_test
 
 import (
 	"context"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -9,6 +10,7 @@ import (
 
 	"github.com/ayushpatil0810/forge/internal/agent"
 	"github.com/ayushpatil0810/forge/internal/audit"
+	"github.com/ayushpatil0810/forge/internal/llm"
 	"github.com/ayushpatil0810/forge/internal/llm/mock"
 )
 
@@ -16,8 +18,9 @@ func TestBudget_StopsAtCostLimit(t *testing.T) {
 	// Call 1: spend $0.06 (exceeds $0.05 budget)
 	p := mock.New(
 		mock.Turn{
-			mock.Usage(1000, 100),
+			mock.Usage(1000, 0),
 			mock.Text("First response"),
+			mock.Usage(1000, 100),
 		},
 		mock.Turn{
 			mock.Usage(1000, 100),
@@ -28,27 +31,89 @@ func TestBudget_StopsAtCostLimit(t *testing.T) {
 
 	s := agent.NewLocal(agent.Config{
 		Provider:      p,
+		Price:         llm.ResolvePriceInfo("mock", "mock-model", 50, 100),
 		MaxCostBudget: 0.05,
 	})
 	defer s.Close()
 
-	// Simulate cost on provider: we can customize Turn with usage cost or test with MaxTokensBudget
-	s.SetBudget(0.0001, 0) // Very low cost limit
-
 	ctx := context.Background()
-	if err := s.Send(ctx, "Run first turn"); err != nil {
-		t.Fatal(err)
-	}
-	evs := drainEvents(s)
-
-	var doneReason string
-	for _, ev := range evs {
-		if ev.Type == agent.EventDone && ev.Done != nil {
-			doneReason = ev.Done.Reason
+	for _, prompt := range []string{"First turn", "Blocked turn"} {
+		if err := s.Send(ctx, prompt); err != nil {
+			t.Fatal(err)
+		}
+		events := drainEvents(s)
+		if done := events[len(events)-1].Done; done == nil || done.Reason != "budget_exceeded" {
+			t.Fatalf("expected budget exceeded, got %+v", done)
 		}
 	}
-	// Note: since mock.Usage has 0 cost by default unless set, let's test MaxTokensBudget
-	_ = doneReason
+	u := s.Usage()
+	if len(p.Requests) != 1 || u.InputTokens != 1000 || u.OutputTokens != 100 || math.Abs(u.Cost-0.06) > 1e-9 {
+		t.Fatalf("expected one priced response with usage 1000/100 and cost $0.06, got %d requests and %+v", len(p.Requests), u)
+	}
+}
+
+func TestBudget_CompactionChargesSelectedRatesBeforeNextRequest(t *testing.T) {
+	var history []llm.Message
+	for range 3 {
+		history = append(history, llm.Message{Role: llm.RoleUser, Text: "Previous task request"},
+			llm.Message{Role: llm.RoleAssistant, Text: "Previous task completed"})
+	}
+	p := mock.New(mock.Turn{mock.Usage(10, 0), mock.Text("Summary"), mock.Usage(10, 2)})
+	s := agent.NewLocal(agent.Config{
+		Provider: p, History: history, KeepRecentTurns: 1,
+		ContextWindow: 1000, Tier1Threshold: 0.01, Tier2Threshold: 0.02,
+		Price: llm.ResolvePriceInfo("mock", "mock-model", 1_000_000, 1_000_000), MaxCostBudget: 0.01,
+	})
+	defer s.Close()
+	if err := s.Send(context.Background(), "Continue"); err != nil {
+		t.Fatal(err)
+	}
+	events := drainEvents(s)
+	if done := events[len(events)-1].Done; done == nil || done.Reason != "budget_exceeded" {
+		t.Fatalf("expected compaction to exhaust the budget, got %+v", done)
+	}
+	u := s.Usage()
+	if len(p.Requests) != 1 || u.CompactionTokens != 12 || u.CompactionCost != 12 || u.Cost != 12 {
+		t.Fatalf("expected to charge one compaction and no turn, got %d requests and %+v", len(p.Requests), u)
+	}
+}
+
+func TestBudget_ModelSwitchKeepsCostAndUsesNewRates(t *testing.T) {
+	first := mock.New(mock.Turn{mock.Usage(500_000, 500_000), mock.Text("First model")})
+	second := mock.New(mock.Turn{mock.Usage(500_000, 500_000), mock.Text("Second model")})
+	s := agent.NewLocal(agent.Config{Provider: first, Price: llm.ResolvePriceInfo("mock", "first", 1, 1), MaxCostBudget: 8})
+	defer s.Close()
+	ctx := context.Background()
+	if err := s.Send(ctx, "First"); err != nil {
+		t.Fatal(err)
+	}
+	drainEvents(s)
+	if err := s.SetProvider(second, 0, llm.PriceInfo{Source: "unknown"}); err == nil {
+		t.Fatal("a cost budget must reject a switch to unknown pricing")
+	}
+	if err := s.SetProvider(second, 0, llm.ResolvePriceInfo("mock", "second", 8, 8)); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Send(ctx, "Second"); err != nil {
+		t.Fatal(err)
+	}
+	events := drainEvents(s)
+	if done := events[len(events)-1].Done; done == nil || done.Reason != "budget_exceeded" || s.Usage().Cost != 9 {
+		t.Fatalf("expected the second model to bring total cost to $9 and exhaust the budget, got %+v and %+v", s.Usage(), done)
+	}
+}
+
+func TestBudget_StopsWhenBillableResponseHasNoUsage(t *testing.T) {
+	p := mock.New(mock.Turn{mock.Text("Response without token counts")})
+	s := agent.NewLocal(agent.Config{Provider: p, Price: llm.ResolvePriceInfo("mock", "paid", 2, 10), MaxCostBudget: 1})
+	defer s.Close()
+	if err := s.Send(context.Background(), "Run"); err != nil {
+		t.Fatal(err)
+	}
+	events := drainEvents(s)
+	if done := events[len(events)-1].Done; done == nil || done.Reason != "budget_exceeded" || s.Usage().UnpricedCalls != 1 {
+		t.Fatalf("expected unknown cost to stop the cost-budgeted run, got %+v and %+v", s.Usage(), done)
+	}
 }
 
 func TestBudget_TokensBudgetStopsAtLimit(t *testing.T) {
@@ -170,7 +235,9 @@ func TestBudget_UserCanRaiseLimitWithSetBudget(t *testing.T) {
 	_ = drainEvents(s)
 
 	// User raises budget to 2000 tokens
-	s.SetBudget(0, 2000)
+	if err := s.SetBudget(0, 2000); err != nil {
+		t.Fatal(err)
+	}
 
 	// Turn 2 now succeeds!
 	if err := s.Send(ctx, "Turn 2"); err != nil {
@@ -208,7 +275,9 @@ func TestBudget_SetBudgetAudited(t *testing.T) {
 	})
 	defer s.Close()
 
-	s.SetBudget(25.00, 50000)
+	if err := s.SetBudget(25.00, 50000); err != nil {
+		t.Fatal(err)
+	}
 
 	data, err := os.ReadFile(auditPath)
 	if err != nil {

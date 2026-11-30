@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -50,6 +51,9 @@ func NewLocal(cfg Config) Session {
 	}
 	if cfg.Tools == nil {
 		cfg.Tools = tools.NewRegistry()
+	}
+	if cfg.Price == (llm.PriceInfo{}) && cfg.Provider != nil {
+		cfg.Price = llm.ResolvePriceInfo(cfg.Provider.Name(), "", 0, 0)
 	}
 	autoCompact := !cfg.NoAutoCompact
 	id := cfg.ID
@@ -114,7 +118,6 @@ type local struct {
 	autoCompact     bool
 	budget          *BudgetTracker
 	budgetExceeded  bool
-	compactionUsage UsageUpdatedPayload
 	closeOnce       sync.Once
 
 	history     []llm.Message      // full uncompacted transcript for the life of the session (Amendment E)
@@ -173,16 +176,23 @@ func (s *local) ContextUsage() ContextUsage {
 	return s.contextUsage
 }
 
-func (s *local) SetBudget(maxCost float64, maxTokens int) {
+func (s *local) SetBudget(maxCost float64, maxTokens int) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.budget != nil {
-		s.budget.SetBudget(maxCost, maxTokens)
+	if maxCost < 0 || math.IsNaN(maxCost) || math.IsInf(maxCost, 0) || maxTokens < 0 || (maxCost == 0 && maxTokens == 0) {
+		return errors.New("enter a positive, finite budget")
+	}
+	if maxCost > 0 && !s.cfg.Price.Known {
+		return errors.New("cannot set a cost budget for a model with unknown pricing")
+	}
+	if err := s.budget.SetBudget(maxCost, maxTokens); err != nil {
+		return err
 	}
 	s.budgetExceeded = false
 	if s.cfg.AuditLogger != nil {
 		_ = s.cfg.AuditLogger.Log(context.Background(), s.id, "budget_raised", "user", fmt.Sprintf("max_cost: $%.2f, max_tokens: %d", maxCost, maxTokens), "allow", "user", nil, nil, "")
 	}
+	return nil
 }
 
 func (s *local) History() []llm.Message {
@@ -243,6 +253,9 @@ func (s *local) buildModelView() []llm.Message {
 func (s *local) Compact(ctx context.Context, focusText ...string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.running {
+		return ErrBusy
+	}
 	focus := ""
 	if len(focusText) > 0 {
 		focus = focusText[0]
@@ -344,7 +357,17 @@ func (s *local) compactLocked(ctx context.Context, requestedTier int, reason str
 		return nil
 	}
 
-	summary, inTok, outTok, cost, err := GenerateSummary(ctx, s.cfg.Provider, "", currentView, boundary, s.cfg.SummaryMaxTokens, focusText, s.budget)
+	var summary string
+	var usage *llm.Usage
+	err := s.budget.CheckPreCall(s.cfg.Price.Known)
+	if err != nil {
+		s.budgetExceeded = true
+	} else {
+		summary, usage, err = GenerateSummary(ctx, s.cfg.Provider, currentView, boundary, s.cfg.SummaryMaxTokens, focusText)
+		if usage != nil || err == nil || summary != "" {
+			s.recordUsage(usage, true)
+		}
+	}
 	if err != nil {
 		s.emit(Event{
 			Type:   EventNotice,
@@ -376,15 +399,6 @@ func (s *local) compactLocked(ctx context.Context, requestedTier int, reason str
 		}
 		return nil
 	}
-
-	s.compactionUsage.InputTokens += inTok
-	s.compactionUsage.OutputTokens += outTok
-	s.compactionUsage.Cost += cost
-	s.usage.CompactionTokens += (inTok + outTok)
-	s.usage.CompactionCost += cost
-	s.usage.InputTokens += inTok
-	s.usage.OutputTokens += outTok
-	s.usage.Cost += cost
 
 	firstID := ""
 	lastID := ""
@@ -465,24 +479,29 @@ func (s *local) Checkpointer() Checkpointer {
 	return s.cfg.Checkpointer
 }
 
-func (s *local) SetProvider(p llm.Provider, window int) error {
+func (s *local) SetProvider(p llm.Provider, window int, price llm.PriceInfo) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.setProvider(p, window, s.history, s.compactions)
+	return s.setProvider(p, window, price, s.history, s.compactions)
 }
 
-func (s *local) setProvider(p llm.Provider, window int, history []llm.Message, compactions []CompactionRecord) error {
+func (s *local) setProvider(p llm.Provider, window int, price llm.PriceInfo, history []llm.Message, compactions []CompactionRecord) error {
 	if s.isClosed {
 		return ErrClosed
 	}
 	if s.running {
 		return ErrBusy
 	}
+	_, maxCost, _, _, _ := s.budget.Snapshot()
+	if maxCost > 0 && !price.Known {
+		return errors.New("cannot select a model with unknown pricing while a cost budget is active")
+	}
 	used := EstimateChars(BuildModelView(history, compactions), s.cfg.System, s.cfg.Tools.Specs()) / 4
 	if window > 0 && used > window {
 		return fmt.Errorf("session history exceeds model context window (%d > %d tokens)", used, window)
 	}
 	s.cfg.Provider = p
+	s.cfg.Price = price
 	s.contextUsage = ContextUsage{Window: window, Known: window > 0, Used: used}
 	if window > 0 {
 		s.contextUsage.Percent = used * 100 / window
@@ -494,7 +513,7 @@ func (s *local) setProvider(p llm.Provider, window int, history []llm.Message, c
 func (s *local) Resume(state ResumeState) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if err := s.setProvider(state.Provider, state.ContextWindow, state.History, state.Compactions); err != nil {
+	if err := s.setProvider(state.Provider, state.ContextWindow, state.Price, state.History, state.Compactions); err != nil {
 		return err
 	}
 	s.id = state.ID
@@ -599,16 +618,10 @@ func (s *local) loop(ctx context.Context, prompt string) Event {
 	for turn := 0; turn < s.cfg.MaxTurns; turn++ {
 		// Budget check before calling model
 		s.mu.Lock()
-		if s.budgetExceeded {
+		if s.budgetExceeded || s.budget.CheckPreCall(s.cfg.Price.Known) != nil {
+			s.budgetExceeded = true
 			s.mu.Unlock()
 			return Event{Type: EventDone, Done: &DonePayload{Reason: "budget_exceeded"}}
-		}
-		if s.budget != nil {
-			if err := s.budget.CheckPreCall(); err != nil {
-				s.budgetExceeded = true
-				s.mu.Unlock()
-				return Event{Type: EventDone, Done: &DonePayload{Reason: "budget_exceeded"}}
-			}
 		}
 
 		// Auto-compaction check before model call (Amendment E: operates on model view)
@@ -621,23 +634,29 @@ func (s *local) loop(ctx context.Context, prompt string) Event {
 			s.contextUsage.Percent = (estTokens * 100) / s.contextUsage.Window
 		}
 
+		var compactErr error
 		if s.autoCompact && s.contextUsage.Window > 0 {
 			if estTokens >= int(s.cfg.EmergencyThreshold*float64(s.contextUsage.Window)) {
-				if err := s.compactLocked(ctx, 2, "emergency", ""); err != nil {
-					s.mu.Unlock()
-					return Event{
-						Type: EventError,
-						Err: &ErrorPayload{
-							Code:     ErrCodeContextLength,
-							Message:  err.Error(),
-							Guidance: "Conversation length reached emergency threshold (92%) and automatic summarization was unavailable. Start a new session or switch models.",
-						},
-					}
-				}
+				compactErr = s.compactLocked(ctx, 2, "emergency", "")
 			} else if estTokens >= int(s.cfg.Tier2Threshold*float64(s.contextUsage.Window)) {
 				_ = s.compactLocked(ctx, 2, "tier2_threshold", "")
 			} else if estTokens >= int(s.cfg.Tier1Threshold*float64(s.contextUsage.Window)) {
 				_ = s.compactLocked(ctx, 1, "tier1_threshold", "")
+			}
+		}
+		if s.budgetExceeded {
+			s.mu.Unlock()
+			return Event{Type: EventDone, Done: &DonePayload{Reason: "budget_exceeded"}}
+		}
+		if compactErr != nil {
+			s.mu.Unlock()
+			return Event{
+				Type: EventError,
+				Err: &ErrorPayload{
+					Code:     ErrCodeContextLength,
+					Message:  compactErr.Error(),
+					Guidance: "Conversation length reached emergency threshold (92%) and automatic summarization was unavailable. Start a new session or switch models.",
+				},
 			}
 		}
 		modelView := s.buildModelView()
@@ -648,6 +667,12 @@ func (s *local) loop(ctx context.Context, prompt string) Event {
 			return Event{Type: EventDone, Done: &DonePayload{Reason: "cancelled"}}
 		}
 		if err != nil {
+			s.mu.Lock()
+			exceeded := s.budgetExceeded
+			s.mu.Unlock()
+			if exceeded {
+				return Event{Type: EventDone, Done: &DonePayload{Reason: "budget_exceeded"}}
+			}
 			code, guidance := ClassifyError(err)
 			// Reactive compaction on context length error: compact once and retry once! Never loop.
 			if code == ErrCodeContextLength && !reactiveDone {
@@ -655,6 +680,10 @@ func (s *local) loop(ctx context.Context, prompt string) Event {
 				s.emit(Event{Type: EventNotice, Notice: "Context length exceeded. Running reactive compaction and retrying..."})
 				s.mu.Lock()
 				compactErr := s.compactLocked(ctx, 2, "reactive", "")
+				if s.budgetExceeded {
+					s.mu.Unlock()
+					return Event{Type: EventDone, Done: &DonePayload{Reason: "budget_exceeded"}}
+				}
 				retriedView := s.buildModelView()
 				s.mu.Unlock()
 				if compactErr == nil {
@@ -665,6 +694,12 @@ func (s *local) loop(ctx context.Context, prompt string) Event {
 				}
 			}
 			if err != nil {
+				s.mu.Lock()
+				exceeded := s.budgetExceeded
+				s.mu.Unlock()
+				if exceeded {
+					return Event{Type: EventDone, Done: &DonePayload{Reason: "budget_exceeded"}}
+				}
 				return Event{
 					Type: EventError,
 					Err: &ErrorPayload{
@@ -680,6 +715,10 @@ func (s *local) loop(ctx context.Context, prompt string) Event {
 		s.mu.Lock()
 		if msg.ID == "" {
 			msg.ID = fmt.Sprintf("msg_%d_%d", time.Now().UnixNano(), s.seq.Add(1))
+		}
+		if s.budgetExceeded {
+			// Tool requests never executed after a budget stop must not be sent back on resume.
+			msg.ToolCalls = nil
 		}
 		s.history = append(s.history, redactMessage(msg))
 		if s.budgetExceeded {
@@ -769,7 +808,7 @@ func (s *local) loop(ctx context.Context, prompt string) Event {
 	}
 }
 
-func (s *local) streamModel(ctx context.Context, messages []llm.Message) (llm.Message, error) {
+func (s *local) streamModel(ctx context.Context, messages []llm.Message) (_ llm.Message, err error) {
 	retryCtx := retry.ContextWithOnRetry(ctx, func(attempt, maxAttempts int, delay time.Duration, err error) {
 		redactedErr := ""
 		if err != nil {
@@ -787,12 +826,10 @@ func (s *local) streamModel(ctx context.Context, messages []llm.Message) (llm.Me
 	})
 
 	s.mu.Lock()
-	if s.budget != nil {
-		if err := s.budget.CheckPreCall(); err != nil {
-			s.budgetExceeded = true
-			s.mu.Unlock()
-			return llm.Message{}, err
-		}
+	if err := s.budget.CheckPreCall(s.cfg.Price.Known); err != nil {
+		s.budgetExceeded = true
+		s.mu.Unlock()
+		return llm.Message{}, err
 	}
 	s.mu.Unlock()
 
@@ -807,6 +844,28 @@ func (s *local) streamModel(ctx context.Context, messages []llm.Message) (llm.Me
 	}
 	msg := llm.Message{Role: llm.RoleAssistant}
 	var text strings.Builder
+	var usage *llm.Usage
+	var started bool
+	defer func() {
+		if usage == nil && err != nil && !started {
+			return
+		}
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		s.recordUsage(usage, false)
+		if usage != nil && usage.InputTokens >= 0 {
+			chars := EstimateChars(messages, s.cfg.System, s.cfg.Tools.Specs())
+			if chars > 0 && usage.InputTokens > 0 {
+				s.calibratedRatio = float64(usage.InputTokens) / float64(chars)
+			}
+			s.contextUsage.Used = usage.InputTokens
+			if s.contextUsage.Window > 0 {
+				s.contextUsage.Percent = usage.InputTokens * 100 / s.contextUsage.Window
+			}
+			current := s.contextUsage
+			s.emit(Event{Type: EventContextUsageUpdated, ContextUsage: &current})
+		}
+	}()
 	tokens := redact.NewStream(func(chunk string) {
 		text.WriteString(chunk)
 		s.emit(Event{Type: EventTokenDelta, Token: &TokenDeltaPayload{Text: chunk}})
@@ -817,50 +876,22 @@ func (s *local) streamModel(ctx context.Context, messages []llm.Message) (llm.Me
 	for ev := range ch {
 		switch ev.Type {
 		case llm.StreamText:
+			started = true
 			tokens.Write(ev.Text)
 		case llm.StreamThinking:
+			started = true
 			thinking.Write(ev.Text)
 		case llm.StreamToolCall:
 			if ev.ToolCall != nil {
+				started = true
 				call := *ev.ToolCall
 				call.ID = redactID(call.ID)
 				msg.ToolCalls = append(msg.ToolCalls, call)
 			}
 		case llm.StreamUsage:
 			if ev.Usage != nil {
-				s.mu.Lock()
-				s.usage.InputTokens += ev.Usage.InputTokens
-				s.usage.OutputTokens += ev.Usage.OutputTokens
-				s.usage.Cost += ev.Usage.Cost
-
-				// Calibrate token estimation ratio
-				chars := EstimateChars(messages, s.cfg.System, s.cfg.Tools.Specs())
-				if chars > 0 && ev.Usage.InputTokens > 0 {
-					s.calibratedRatio = float64(ev.Usage.InputTokens) / float64(chars)
-				}
-				s.contextUsage.Used = ev.Usage.InputTokens
-				if s.contextUsage.Window > 0 {
-					s.contextUsage.Percent = (ev.Usage.InputTokens * 100) / s.contextUsage.Window
-				}
-
-				var warnNotice string
-				if s.budget != nil {
-					exceeded, warnMsg := s.budget.RecordUsage(ev.Usage.InputTokens, ev.Usage.OutputTokens, ev.Usage.Cost, false)
-					if exceeded {
-						s.budgetExceeded = true
-					}
-					warnNotice = warnMsg
-				}
-
-				currentUsage := s.usage
-				currentContextUsage := s.contextUsage
-				s.mu.Unlock()
-
-				s.emit(Event{Type: EventUsageUpdated, Usage: &currentUsage})
-				s.emit(Event{Type: EventContextUsageUpdated, ContextUsage: &currentContextUsage})
-				if warnNotice != "" {
-					s.emit(Event{Type: EventNotice, Notice: warnNotice})
-				}
+				latest := *ev.Usage
+				usage = &latest
 			}
 		case llm.StreamError:
 			thinking.Flush()
@@ -872,6 +903,46 @@ func (s *local) streamModel(ctx context.Context, messages []llm.Message) (llm.Me
 	tokens.Flush()
 	msg.Text = text.String()
 	return msg, nil
+}
+
+// recordUsage accounts for one response. The caller holds s.mu.
+func (s *local) recordUsage(report *llm.Usage, compaction bool) {
+	price := s.cfg.Price
+	var input, output int
+	unpriced := !price.Known
+	if report == nil {
+		unpriced = unpriced || price.InputPrice > 0 || price.OutputPrice > 0
+	} else {
+		input, output = max(0, report.InputTokens), max(0, report.OutputTokens)
+		unpriced = unpriced || report.InputTokens < 0 || report.OutputTokens < 0
+	}
+	if input == 0 && output == 0 && !unpriced {
+		return
+	}
+	cost := price.Cost(input, output)
+	unpriced = unpriced || math.IsInf(cost+s.usage.Cost, 0) || math.IsNaN(cost)
+	if unpriced {
+		cost = 0
+		s.usage.UnpricedCalls++
+		if compaction {
+			s.usage.UnpricedCompactions++
+		}
+	}
+	s.usage.InputTokens += input
+	s.usage.OutputTokens += output
+	s.usage.Cost += cost
+	if compaction {
+		s.usage.CompactionTokens += input + output
+		s.usage.CompactionCost += cost
+	}
+	if exceeded, notice := s.budget.RecordUsage(input, output, cost, unpriced, compaction); exceeded || notice != "" {
+		s.budgetExceeded = s.budgetExceeded || exceeded
+		if notice != "" {
+			s.emit(Event{Type: EventNotice, Notice: notice})
+		}
+	}
+	current := s.usage
+	s.emit(Event{Type: EventUsageUpdated, Usage: &current})
 }
 
 func (s *local) runToolCall(ctx context.Context, c llm.ToolCall) llm.Message {
