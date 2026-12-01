@@ -13,6 +13,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 
 	"github.com/ayushpatil0810/forge/internal/agent"
+	"github.com/ayushpatil0810/forge/internal/config"
 	"github.com/ayushpatil0810/forge/internal/credentials"
 	"github.com/ayushpatil0810/forge/internal/llm"
 	_ "github.com/ayushpatil0810/forge/internal/llm/anthropic"
@@ -498,8 +499,8 @@ func TestSlashSettingsAndModelsOpenSetup(t *testing.T) {
 
 	m = typeLine(t, m, "/settings")
 	view := stripANSI(m.View())
-	if !strings.Contains(view, "Welcome to Forge") {
-		t.Fatalf("expected /settings to open setup, got:\n%s", view)
+	if !strings.Contains(view, "Settings · models and credentials") {
+		t.Fatalf("expected /settings to open settings, got:\n%s", view)
 	}
 	if strings.Contains(view, "ANTHROPIC_API_KEY") {
 		t.Fatalf("setup screen must not ask for an environment variable:\n%s", view)
@@ -510,8 +511,69 @@ func TestSlashSettingsAndModelsOpenSetup(t *testing.T) {
 
 	m = typeLine(t, m, "/models")
 	view = stripANSI(m.View())
-	if !strings.Contains(view, "Switch model") {
+	if !strings.Contains(view, "Saved models") {
 		t.Fatalf("expected /models to open the switcher, got:\n%s", view)
+	}
+}
+
+func TestSlashMenuSelectsSavedModelWithExactRoute(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	endpoint := "http://127.0.0.1:11435/v1"
+	if err := config.SaveUserSelection("ollama", "Org/CaseSensitive", endpoint); err != nil {
+		t.Fatal(err)
+	}
+	if err := config.SaveUserSelection("ollama", "second", ""); err != nil {
+		t.Fatal(err)
+	}
+	s := agent.NewLocal(agent.Config{Provider: mock.New()})
+	defer s.Close()
+	var m tea.Model = tui.New(s, tui.DarkTheme())
+	m, _ = m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
+	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("/mo")})
+	if view := stripANSI(m.View()); !strings.Contains(view, "❯ /model") || strings.Contains(view, "/checkpoints") {
+		t.Fatalf("expected filtered slash menu, got:\n%s", view)
+	}
+	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyDown})
+	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if view := stripANSI(m.View()); !strings.Contains(view, "Saved models") || !strings.Contains(view, "Org/CaseSensitive") {
+		t.Fatalf("expected saved models after choosing /models, got:\n%s", view)
+	}
+	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if view := stripANSI(m.View()); !strings.Contains(view, "Org/CaseSensitive") || strings.Contains(view, "Saved models") {
+		t.Fatalf("picking a saved model did not return to chat:\n%s", view)
+	}
+	cfg, err := config.Load(config.LoadOptions{WorkspaceRoot: home})
+	if err != nil || cfg.Provider != "ollama" || cfg.Model != "Org/CaseSensitive" || cfg.BaseURL != endpoint || len(cfg.Models) != 2 {
+		t.Fatalf("incorrect saved selection: %+v, %v", cfg, err)
+	}
+}
+
+func TestSettingsRejectsInsecureEndpointAndKeepsFormOpen(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	if err := config.SaveUserSelection("ollama", "current", ""); err != nil {
+		t.Fatal(err)
+	}
+	s := agent.NewLocal(agent.Config{Provider: mock.New()})
+	defer s.Close()
+	m := tui.New(s, tui.DarkTheme())
+	m.SetWorkspaceRoot(t.TempDir())
+	ready, _ := m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
+	var ui tea.Model = typeLine(t, ready.(tui.Model), "/settings")
+	ui, _ = ui.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	ui, _ = ui.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	ui, _ = ui.Update(tea.KeyMsg{Type: tea.KeyShiftTab})
+	ui, _ = ui.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("http://192.0.2.1/v1")})
+	ui, _ = ui.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if view := stripANSI(ui.View()); !strings.Contains(view, "Model settings") || !strings.Contains(view, "cleartext") {
+		t.Fatalf("settings did not surface the endpoint error in the form:\n%s", view)
+	}
+	cfg, err := config.Load(config.LoadOptions{WorkspaceRoot: t.TempDir()})
+	if err != nil || cfg.Model != "current" || cfg.BaseURL != "http://127.0.0.1:11434" {
+		t.Fatalf("rejected endpoint changed config: %s/%s %s, %v", cfg.Provider, cfg.Model, cfg.BaseURL, err)
 	}
 }
 
@@ -609,13 +671,13 @@ func TestProviderSwitchValidatesBeforeChangingRoute(t *testing.T) {
 	m.SetBaseURL("https://original.example.test/v1")
 	m.SetContextWindowOverride(2048)
 	ready, _ := m.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
-	m = typeLine(t, ready.(tui.Model), "/provider rejected-route-fixture")
+	m = typeLine(t, ready.(tui.Model), "/provider rejected-route-fixture explicit-model")
 	view := stripANSI(m.View())
 	if !strings.Contains(view, "provider unavailable") || !strings.Contains(view, "mock/original-model") {
 		t.Fatalf("failed switch did not preserve the active route:\n%s", view)
 	}
-	m = typeLine(t, m, "/provider new-route-fixture")
-	if target.Provider != "new-route-fixture" || target.BaseURL != "" || s.ContextUsage().Window != 2048 {
+	m = typeLine(t, m, "/provider new-route-fixture explicit-model")
+	if target.Provider != "new-route-fixture" || target.Model != "explicit-model" || target.BaseURL != "" || s.ContextUsage().Window != 2048 {
 		t.Fatal("provider switch did not bind the new route and context window")
 	}
 }

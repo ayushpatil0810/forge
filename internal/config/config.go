@@ -57,6 +57,8 @@ type ContextConfig struct {
 
 // UserModelEntry holds user-configured metadata for a model under a provider (Amendment A).
 type UserModelEntry struct {
+	ID            string  `json:"id,omitempty"`
+	BaseURL       *string `json:"base_url,omitempty"`
 	ContextWindow int     `json:"context_window,omitempty"`
 	PriceIn       float64 `json:"price_in,omitempty"`
 	PriceOut      float64 `json:"price_out,omitempty"`
@@ -64,7 +66,53 @@ type UserModelEntry struct {
 
 // ModelKey returns the canonical lookup key for provider + model id ("provider/model").
 func ModelKey(provider, model string) string {
-	return strings.ToLower(strings.TrimSpace(provider)) + "/" + strings.ToLower(strings.TrimSpace(model))
+	return strings.ToLower(strings.TrimSpace(provider)) + "/" + strings.TrimSpace(model)
+}
+
+func (c Config) UserModel(provider, model string) UserModelEntry {
+	if entry, ok := c.Models[ModelKey(provider, model)]; ok {
+		return entry
+	}
+	entry := c.Models[ModelKey(provider, strings.ToLower(model))]
+	if entry.ID == "" {
+		return entry
+	}
+	return UserModelEntry{}
+}
+
+func (c *Config) includeSelectedModel() {
+	provider, model, baseURL := c.Provider, c.Model, c.BaseURL
+	for _, profile := range c.Providers {
+		if strings.EqualFold(profile.Name, provider) {
+			provider = profile.Kind
+			if model == "" {
+				model = profile.DefaultModel
+			}
+			if baseURL == "" {
+				baseURL = profile.BaseURL
+			}
+			break
+		}
+	}
+	if provider == "" || model == "" {
+		return
+	}
+	if c.Models == nil {
+		c.Models = make(map[string]UserModelEntry)
+	}
+	key := ModelKey(provider, model)
+	entry := c.UserModel(provider, model)
+	if entry.ID == "" {
+		legacyKey := ModelKey(provider, strings.ToLower(model))
+		if _, exact := c.Models[key]; !exact && c.Models[legacyKey].ID == "" {
+			delete(c.Models, legacyKey)
+		}
+		entry.ID = model
+		if entry.BaseURL == nil {
+			entry.BaseURL = &baseURL
+		}
+		c.Models[key] = entry
+	}
 }
 
 // BudgetConfig controls session token and cost budgets (SPEC A-6).
@@ -199,30 +247,10 @@ type LoadOptions struct {
 	MaxTokensBudget     int
 }
 
-// DefaultModelForProvider returns the sensible default model ID for a given provider.
-func DefaultModelForProvider(p string) string {
-	switch strings.ToLower(p) {
-	case "openai":
-		return "gpt-4o"
-	case "gemini":
-		return "gemini-2.5-pro"
-	case "ollama":
-		return "llama3.3"
-	case "lmstudio":
-		return "model"
-	case "mock":
-		return "mock-model"
-	default:
-		return "claude-sonnet-5-5"
-	}
-}
-
 // DefaultConfig returns sensible hardcoded defaults.
 func DefaultConfig() Config {
 	autoCompact := true
 	return Config{
-		Provider:       "anthropic",
-		Model:          "claude-sonnet-5-5",
 		MaxTurns:       40,
 		MaxTokens:      4096,
 		PermissionMode: "ask",
@@ -267,6 +295,7 @@ func Load(opts LoadOptions) (Config, error) {
 		if err := mergeFile(&cfg, userPath); err != nil && !os.IsNotExist(err) {
 			return cfg, fmt.Errorf("reading user config %q: %w", userPath, err)
 		}
+		cfg.includeSelectedModel()
 	}
 
 	// Determine workspace root before loading project config
@@ -311,7 +340,7 @@ func Load(opts LoadOptions) (Config, error) {
 			if cfg.BaseURL == "" && p.BaseURL != "" {
 				cfg.BaseURL = p.BaseURL
 			}
-			if opts.Model == "" && p.DefaultModel != "" {
+			if cfg.Model == "" && p.DefaultModel != "" {
 				cfg.Model = p.DefaultModel
 			}
 			break
@@ -471,8 +500,8 @@ func merge(dst *Config, src Config) {
 	if src.Provider != "" {
 		oldProvider := dst.Provider
 		dst.Provider = src.Provider
-		if src.Model == "" && oldProvider != src.Provider {
-			dst.Model = DefaultModelForProvider(src.Provider)
+		if !strings.EqualFold(oldProvider, src.Provider) {
+			dst.Model = ""
 		}
 	}
 	if src.Model != "" {
@@ -511,7 +540,13 @@ func merge(dst *Config, src Config) {
 			dst.Models = make(map[string]UserModelEntry)
 		}
 		for k, v := range src.Models {
-			dst.Models[strings.ToLower(strings.TrimSpace(k))] = v
+			provider, model, ok := strings.Cut(k, "/")
+			if ok {
+				if v.ID != "" {
+					model = v.ID
+				}
+				dst.Models[ModelKey(provider, model)] = v
+			}
 		}
 	}
 	if src.Sessions != nil {
@@ -605,8 +640,8 @@ func applyEnv(dst *Config) {
 		if !strings.EqualFold(oldProvider, v) {
 			dst.BaseURL, dst.baseURLRank = "", rankBaseDefault
 		}
-		if os.Getenv("FORGE_MODEL") == "" && oldProvider != v {
-			dst.Model = DefaultModelForProvider(v)
+		if !strings.EqualFold(oldProvider, v) {
+			dst.Model = ""
 		}
 	}
 	if v := os.Getenv("FORGE_MODEL"); v != "" {
@@ -692,8 +727,8 @@ func applyOptions(dst *Config, opts LoadOptions) {
 		if !strings.EqualFold(oldProvider, opts.Provider) && (dst.baseURLRank == rankBaseUser || os.Getenv("FORGE_PROVIDER") != "") {
 			dst.BaseURL, dst.baseURLRank = "", rankBaseDefault
 		}
-		if opts.Model == "" && oldProvider != opts.Provider {
-			dst.Model = DefaultModelForProvider(opts.Provider)
+		if !strings.EqualFold(oldProvider, opts.Provider) {
+			dst.Model = ""
 		}
 	}
 	if opts.Model != "" {
@@ -779,6 +814,10 @@ func applyOptions(dst *Config, opts LoadOptions) {
 // (context_window, price_in, price_out) into the user config (~/.forge/config.json).
 // Keyed by provider + model id together (Amendment A).
 func SaveUserModel(provider, model, baseURL string, contextWindow int, priceIn, priceOut float64) error {
+	return saveUserModel(provider, model, baseURL, &UserModelEntry{ContextWindow: contextWindow, PriceIn: priceIn, PriceOut: priceOut})
+}
+
+func saveUserModel(provider, model, baseURL string, edits *UserModelEntry) error {
 	provider = strings.ToLower(strings.TrimSpace(provider))
 	model = strings.TrimSpace(model)
 	baseURL = strings.TrimSpace(baseURL)
@@ -804,6 +843,16 @@ func SaveUserModel(provider, model, baseURL string, contextWindow int, priceIn, 
 			return fmt.Errorf("reading user config: %w", err)
 		}
 	}
+	if raw == nil {
+		return fmt.Errorf("user config must be a JSON object")
+	}
+	var previous Config
+	if len(strings.TrimSpace(string(data))) > 0 {
+		if err := json.Unmarshal(data, &previous); err != nil {
+			return fmt.Errorf("reading user config: %w", err)
+		}
+	}
+	previous.includeSelectedModel()
 	raw["provider"] = provider
 	raw["model"] = model
 	if baseURL == "" {
@@ -819,38 +868,85 @@ func SaveUserModel(provider, model, baseURL string, contextWindow int, priceIn, 
 	} else {
 		modelsMap = make(map[string]any)
 	}
+	for key := range modelsMap {
+		if _, exists := previous.Models[key]; !exists {
+			delete(modelsMap, key)
+		}
+	}
+	for key, entry := range previous.Models {
+		if saved, ok := modelsMap[key].(map[string]any); ok {
+			if entry.ID != "" && saved["id"] == nil {
+				saved["id"] = entry.ID
+				if entry.BaseURL != nil && saved["base_url"] == nil {
+					saved["base_url"] = *entry.BaseURL
+				}
+			}
+		} else if _, ok := modelsMap[key]; !ok {
+			modelsMap[key] = entry
+		}
+	}
 
 	modelEntry := map[string]any{}
 	if existing, ok := modelsMap[key].(map[string]any); ok && existing != nil {
-		for ek, ev := range existing {
-			modelEntry[ek] = ev
+		modelEntry = existing
+	} else {
+		entry := previous.UserModel(provider, model)
+		if entry.ContextWindow > 0 {
+			modelEntry["context_window"] = entry.ContextWindow
+		}
+		if entry.PriceIn > 0 {
+			modelEntry["price_in"] = entry.PriceIn
+		}
+		if entry.PriceOut > 0 {
+			modelEntry["price_out"] = entry.PriceOut
 		}
 	}
-	if contextWindow > 0 {
-		modelEntry["context_window"] = contextWindow
+	modelEntry["id"] = model
+	modelEntry["base_url"] = baseURL
+	if edits != nil {
+		delete(modelEntry, "context_window")
+		delete(modelEntry, "price_in")
+		delete(modelEntry, "price_out")
+		if edits.ContextWindow > 0 {
+			modelEntry["context_window"] = edits.ContextWindow
+		}
+		if edits.PriceIn > 0 {
+			modelEntry["price_in"] = edits.PriceIn
+		}
+		if edits.PriceOut > 0 {
+			modelEntry["price_out"] = edits.PriceOut
+		}
 	}
-	if priceIn > 0 {
-		modelEntry["price_in"] = priceIn
-	}
-	if priceOut > 0 {
-		modelEntry["price_out"] = priceOut
-	}
-	if len(modelEntry) > 0 {
-		modelsMap[key] = modelEntry
-		raw["models"] = modelsMap
-	}
+	modelsMap[key] = modelEntry
+	raw["models"] = modelsMap
 
 	out, err := json.MarshalIndent(raw, "", "  ")
 	if err != nil {
 		return err
 	}
 	out = append(out, '\n')
-	return os.WriteFile(path, out, 0o600)
+	tmp, err := os.CreateTemp(dir, ".config-*")
+	if err != nil {
+		return err
+	}
+	defer func() { _ = os.Remove(tmp.Name()) }()
+	_, writeErr := tmp.Write(out)
+	if writeErr == nil {
+		writeErr = tmp.Sync()
+	}
+	closeErr := tmp.Close()
+	if writeErr != nil {
+		return writeErr
+	}
+	if closeErr != nil {
+		return closeErr
+	}
+	return os.Rename(tmp.Name(), path)
 }
 
 // SaveUserSelection writes the chosen provider and model into the user config
 // (~/.forge/config.json). Other keys already in that file are kept. The API
 // key is never written here; it stays in the OS keychain.
 func SaveUserSelection(provider, model, baseURL string) error {
-	return SaveUserModel(provider, model, baseURL, 0, 0, 0)
+	return saveUserModel(provider, model, baseURL, nil)
 }

@@ -9,11 +9,8 @@ import (
 
 func TestDefaultConfig(t *testing.T) {
 	cfg := DefaultConfig()
-	if cfg.Provider != "anthropic" {
-		t.Fatalf("expected default provider 'anthropic', got %s", cfg.Provider)
-	}
-	if cfg.Model == "" {
-		t.Fatal("expected default model to be set")
+	if cfg.Provider != "" || cfg.Model != "" {
+		t.Fatalf("blank config selected %s/%s", cfg.Provider, cfg.Model)
 	}
 	if cfg.MaxTurns <= 0 {
 		t.Fatalf("expected positive MaxTurns, got %d", cfg.MaxTurns)
@@ -49,8 +46,8 @@ func TestSaveUserSelectionKeepsOtherKeys(t *testing.T) {
 			t.Fatalf("saved config missing %s:\n%s", want, text)
 		}
 	}
-	if strings.Contains(text, "base_url") || strings.Contains(text, "sk-") {
-		t.Fatalf("saved config should not add a base URL or a key:\n%s", text)
+	if strings.Contains(text, "sk-") {
+		t.Fatal("saved config contains an API key")
 	}
 
 	cfg, err := Load(LoadOptions{UserConfigFile: filepath.Join(dir, "config.json"), ProjectConfigFile: filepath.Join(home, "missing.json"), WorkspaceRoot: home})
@@ -60,23 +57,34 @@ func TestSaveUserSelectionKeepsOtherKeys(t *testing.T) {
 	if cfg.Provider != "openai" || cfg.Model != "gpt-4o" || cfg.Theme != "light" {
 		t.Fatalf("reloaded config = provider %s model %s theme %s", cfg.Provider, cfg.Model, cfg.Theme)
 	}
+	if entry := cfg.UserModel("openai", "gpt-4o"); entry.ID != "gpt-4o" || cfg.BaseURL != "" {
+		t.Fatalf("metadata-free model was not saved: %+v", cfg.Models)
+	}
 }
 
-func TestDefaultModelForProvider(t *testing.T) {
-	cases := []struct {
-		provider string
-		expected string
-	}{
-		{"anthropic", "claude-sonnet-5-5"},
-		{"openai", "gpt-4o"},
-		{"gemini", "gemini-2.5-pro"},
-		{"mock", "mock-model"},
+func TestSavingAnotherModelRetainsLegacySelection(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	dir := filepath.Join(home, ".forge")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
 	}
-	for _, tc := range cases {
-		got := DefaultModelForProvider(tc.provider)
-		if got != tc.expected {
-			t.Errorf("provider %s: expected %s, got %s", tc.provider, tc.expected, got)
-		}
+	path := filepath.Join(dir, "config.json")
+	legacy := `{"provider":"openai","model":"Example/CaseSensitive","base_url":"https://example.com/v1","models":{"openai/example/casesensitive":{"context_window":32768}}}`
+	if err := os.WriteFile(path, []byte(legacy), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := SaveUserSelection("gemini", "second-model", ""); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(LoadOptions{WorkspaceRoot: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry := cfg.UserModel("openai", "Example/CaseSensitive")
+	if len(cfg.Models) != 2 || entry.ID != "Example/CaseSensitive" || entry.ContextWindow != 32768 || entry.BaseURL == nil || *entry.BaseURL != "https://example.com/v1" {
+		t.Fatalf("saved models after upgrade: %+v", cfg.Models)
 	}
 }
 

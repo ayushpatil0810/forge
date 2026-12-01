@@ -18,12 +18,11 @@ Forge implements proactive and reactive context management to keep long-running 
 Context window size is resolved via a single unified resolver (`llm.ResolveContextInfo`) using strict precedence:
 
 1. **Explicit Override**: `--context-window <tokens>` CLI flag or `context.window` in configuration.
-2. **User-Saved Model Metadata**: `models.<provider>/<model>.context_window` in user configuration (`~/.config/forge/config.json`).
+2. **User-Saved Model Metadata**: `models.<provider>/<model>.context_window` in user configuration (`~/.forge/config.json`).
 3. **Local Server Auto-Detection**: Best-effort query for local loopback servers:
    - **Ollama**: Queries `http://127.0.0.1:11434/api/show` for `num_ctx` in parameters or `context_length` in model info.
    - **LM Studio**: Queries `http://127.0.0.1:1234/v0/models`, preferring `loaded_context_length` over `max_context_length`.
-4. **Built-in Static Catalog**: Fallback table for standard models (Anthropic, OpenAI, Gemini).
-5. **Unknown**: If unresolved, context window is marked unknown (`known: false`, `window: 0`).
+4. **Unknown**: If unresolved, context window is marked unknown (`known: false`, `window: 0`).
 
 ---
 

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"regexp"
 	"strconv"
@@ -184,6 +185,9 @@ type Model struct {
 	wizard                *WizardState
 	setupRequired         bool
 	sessionPicker         *SessionPicker
+	modelPicker           *modelPicker
+	slashCursor           int
+	slashDismissed        bool
 	securityNotices       []string
 	contextUsage          agent.ContextUsage
 	contextWindowOverride int
@@ -263,6 +267,12 @@ func (m *Model) SetContextWindowOverride(window int) {
 }
 
 func (m *Model) SetWizard(w *WizardState) {
+	w.initialProvider, w.initialEndpoint = m.providerName, m.baseURL
+	for i, provider := range w.Providers {
+		if strings.EqualFold(provider, m.providerName) {
+			w.ProviderIndex = i
+		}
+	}
 	m.wizard = w
 }
 
@@ -271,41 +281,20 @@ func (m *Model) SetSetupRequired(required bool) {
 	m.setupRequired = required
 }
 
-func (m *Model) applyWizardSelection() {
+func (m *Model) applyWizardSelection() error {
 	provider, model := m.wizard.CurrentProvider(), m.wizard.SelectedModel()
-	if model == "" {
-		m.items = append(m.items, errorMessage{text: "Enter a model ID before continuing."})
-		return
-	}
 	edits := config.UserModelEntry{ContextWindow: m.wizard.ContextWindow(), PriceIn: m.wizard.PriceIn(), PriceOut: m.wizard.PriceOut()}
-	window, price, err := m.modelMetadata(provider, model, edits)
-	if err == nil {
-		err = m.switchModel(provider, model, window, price)
-	}
-	if err != nil {
-		m.items = append(m.items, errorMessage{text: err.Error()})
-		return
-	}
-	if err := config.SaveUserModel(provider, model, m.baseURL, edits.ContextWindow, edits.PriceIn, edits.PriceOut); err != nil {
-		m.items = append(m.items, errorMessage{text: "Model changed for this session. Could not save the selection: " + err.Error()})
-	}
-	m.setupRequired = false
+	return m.saveModel(provider, model, strings.TrimSpace(m.wizard.BaseURLInput), &edits)
 }
 
-func (m *Model) modelMetadata(provider, model string, edits config.UserModelEntry) (int, llm.PriceInfo, error) {
+func (m *Model) modelMetadata(provider, model string, edits *config.UserModelEntry) (int, llm.PriceInfo, error) {
 	cfg, err := config.Load(config.LoadOptions{WorkspaceRoot: m.workspaceRoot})
 	if err != nil {
 		return 0, llm.PriceInfo{}, err
 	}
-	entry := cfg.Models[config.ModelKey(provider, model)]
-	if edits.ContextWindow > 0 {
-		entry.ContextWindow = edits.ContextWindow
-	}
-	if edits.PriceIn > 0 {
-		entry.PriceIn = edits.PriceIn
-	}
-	if edits.PriceOut > 0 {
-		entry.PriceOut = edits.PriceOut
+	entry := cfg.UserModel(provider, model)
+	if edits != nil {
+		entry = *edits
 	}
 	window := llm.ResolveContextInfo(provider, model, m.contextWindowOverride, entry.ContextWindow, 0).Window
 	return window, llm.ResolvePriceInfo(provider, model, entry.PriceIn, entry.PriceOut), nil
@@ -321,6 +310,10 @@ func (m *Model) switchModel(provider, model string, window int, price llm.PriceI
 	if strings.EqualFold(provider, m.providerName) {
 		baseURL = m.baseURL
 	}
+	return m.switchModelAt(provider, model, baseURL, window, price)
+}
+
+func (m *Model) switchModelAt(provider, model, baseURL string, window int, price llm.PriceInfo) error {
 	p, err := openModel(provider, model, baseURL)
 	if err != nil {
 		return err
@@ -334,6 +327,34 @@ func (m *Model) switchModel(provider, model string, window int, price llm.PriceI
 	m.contextUsage = m.session.ContextUsage()
 	m.pendingModelSwitch = ""
 	m.setupRequired = false
+	return nil
+}
+
+func (m *Model) saveModel(provider, model, baseURL string, edits *config.UserModelEntry) error {
+	if baseURL != "" {
+		endpoint, err := url.Parse(baseURL)
+		if err != nil || endpoint.Hostname() == "" || (endpoint.Scheme != "http" && endpoint.Scheme != "https") || endpoint.User != nil || endpoint.RawQuery != "" || endpoint.Fragment != "" {
+			return fmt.Errorf("enter an HTTP or HTTPS endpoint without credentials, query parameters, or a fragment")
+		}
+		if msg := config.CheckInsecureBaseURL(baseURL); msg != "" {
+			return fmt.Errorf("%s", msg)
+		}
+	}
+	window, price, err := m.modelMetadata(provider, model, edits)
+	if err != nil {
+		return err
+	}
+	if err := m.switchModelAt(provider, model, baseURL, window, price); err != nil {
+		return err
+	}
+	if edits == nil {
+		err = config.SaveUserSelection(provider, model, baseURL)
+	} else {
+		err = config.SaveUserModel(provider, model, baseURL, edits.ContextWindow, edits.PriceIn, edits.PriceOut)
+	}
+	if err != nil {
+		return fmt.Errorf("model changed for this session, but could not save the selection: %w", err)
+	}
 	return nil
 }
 
@@ -359,7 +380,7 @@ func (m *Model) resumeSession(id string) error {
 	if err != nil {
 		return err
 	}
-	window, price, err := m.modelMetadata(m.providerName, data.Session.Model, config.UserModelEntry{})
+	window, price, err := m.modelMetadata(m.providerName, data.Session.Model, nil)
 	if err != nil {
 		return err
 	}
@@ -484,11 +505,17 @@ func waitForEvent(ch <-chan agent.Event) tea.Cmd {
 func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	if m.wizard != nil {
 		switch msg := msg.(type) {
+		case tea.WindowSizeMsg:
+			m.width, m.height = msg.Width, msg.Height
 		case tea.KeyMsg:
 			done, cmd := m.wizard.Update(msg)
 			if done {
 				if m.wizard.Step == wizardStepDone {
-					m.applyWizardSelection()
+					if err := m.applyWizardSelection(); err != nil {
+						m.wizard.Step = wizardStepModel
+						m.wizard.StatusMsg = agent.RedactSecrets(err.Error())
+						return m, cmd
+					}
 				} else if m.setupRequired {
 					m.items = append(m.items, systemMessage{text: "Setup skipped. Type /settings to configure a model, or /models to switch provider."})
 				}
@@ -498,6 +525,12 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				return m, cmd
 			}
 			return m, cmd
+		}
+	}
+	if m.modelPicker != nil {
+		if key, ok := msg.(tea.KeyMsg); ok {
+			m.updateModelPicker(key)
+			return m, nil
 		}
 	}
 
@@ -676,6 +709,24 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.updateViewportContent()
 			return m, nil
 		}
+		if choices := m.slashChoices(); len(choices) > 0 {
+			switch msg.Type {
+			case tea.KeyUp:
+				m.slashCursor = max(0, m.slashCursor-1)
+				return m, nil
+			case tea.KeyDown:
+				m.slashCursor = min(len(choices)-1, m.slashCursor+1)
+				return m, nil
+			case tea.KeyEsc:
+				m.slashDismissed = true
+				return m, nil
+			case tea.KeyTab:
+				m.textarea.SetValue(choices[min(m.slashCursor, len(choices)-1)])
+				m.textarea.CursorEnd()
+				m.slashCursor = 0
+				return m, nil
+			}
+		}
 
 		switch msg.Type {
 		case tea.KeyCtrlC:
@@ -724,6 +775,10 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if input == "" || m.isStreaming || m.turnPending || m.checkpointPending {
 				return m, nil
 			}
+			if choices := m.slashChoices(); len(choices) > 0 {
+				input = choices[min(m.slashCursor, len(choices)-1)]
+			}
+			m.slashCursor, m.slashDismissed = 0, false
 			shownInput := agent.RedactSecrets(input)
 
 			if input == "/policy" || strings.HasPrefix(input, "/policy") {
@@ -799,7 +854,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if input == "/models" {
 				m.items = append(m.items, userMessage{text: shownInput})
 				m.textarea.Reset()
-				m.wizard = NewModelSwitcher()
+				m.openModelPicker(false, "")
 				return m, nil
 			}
 
@@ -828,14 +883,11 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					}
 					msg := fmt.Sprintf("Active model: %s (provider: %s)\nSaved context window: %s\nSaved input price: %s\nSaved output price: %s",
 						m.modelName, m.providerName, savedCW, savedPIn, savedPOut)
-					if m.price.Note != "" {
-						msg += fmt.Sprintf("\nNote: %s", m.price.Note)
-					}
 					msg += "\nType /model <id> and use the exact model ID from your provider."
 					m.items = append(m.items, systemMessage{text: msg})
 				} else {
 					targetModel := parts[1]
-					targetWindow, price, err := m.modelMetadata(m.providerName, targetModel, config.UserModelEntry{})
+					targetWindow, price, err := m.modelMetadata(m.providerName, targetModel, nil)
 					if err != nil {
 						m.items = append(m.items, errorMessage{text: "Could not load model settings: " + err.Error()})
 						m.updateViewportContent()
@@ -901,9 +953,6 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				}
 				fmt.Fprintf(&sb, "• Total Tokens:      %d\n", u.InputTokens+u.OutputTokens)
 				fmt.Fprintf(&sb, "• Total Cost:        %s\n", agent.FormatCost(u.Cost, u.UnpricedCalls > 0 || m.price.Source == "unknown"))
-				if m.price.Note != "" {
-					fmt.Fprintln(&sb, m.price.Note)
-				}
 				if m.maxCostBudget > 0 {
 					remaining := agent.FormatCost(max(0, m.maxCostBudget-m.runCost), m.runCostUnknown)
 					fmt.Fprintf(&sb, "• Cost Budget:       $%.2f (remaining: %s)\n", m.maxCostBudget, remaining)
@@ -983,19 +1032,21 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 						}
 						fmt.Fprintf(&sb, "%s%s\n", marker, p)
 					}
-					sb.WriteString("\nUse /provider <name> to switch provider.")
+					sb.WriteString("\nUse /provider <name> to pick a saved model, or /provider <name> <model ID> to switch directly.")
 					m.items = append(m.items, systemMessage{text: sb.String()})
+				} else if len(parts) == 2 {
+					m.openModelPicker(false, strings.ToLower(parts[1]))
 				} else {
 					targetProvider := strings.ToLower(parts[1])
-					targetModel := config.DefaultModelForProvider(targetProvider)
-					window, price, err := m.modelMetadata(targetProvider, targetModel, config.UserModelEntry{})
+					targetModel := parts[2]
+					window, price, err := m.modelMetadata(targetProvider, targetModel, nil)
 					if err == nil {
 						err = m.switchModel(targetProvider, targetModel, window, price)
 					}
 					if err != nil {
 						m.items = append(m.items, errorMessage{text: "Could not switch provider: " + err.Error()})
 					} else {
-						m.items = append(m.items, systemMessage{text: fmt.Sprintf("Switched active provider to %s (default model: %s).", targetProvider, targetModel)})
+						m.items = append(m.items, systemMessage{text: fmt.Sprintf("Using %s/%s.", targetProvider, targetModel)})
 					}
 				}
 				m.updateViewportContent()
@@ -1005,7 +1056,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if input == "/settings" {
 				m.items = append(m.items, userMessage{text: shownInput})
 				m.textarea.Reset()
-				m.wizard = NewWizardState()
+				m.openModelPicker(true, "")
 				return m, nil
 			}
 
@@ -1036,7 +1087,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if m.setupRequired {
 				m.textarea.Reset()
 				m.items = append(m.items, systemMessage{text: "Choose a model before sending a message."})
-				m.wizard = NewWizardState()
+				m.SetWizard(NewWizardState())
 				m.updateViewportContent()
 				return m, nil
 			}
@@ -1316,7 +1367,11 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// Channel closed
 	}
 
+	previousInput := m.textarea.Value()
 	m.textarea, tiCmd = m.textarea.Update(msg)
+	if m.textarea.Value() != previousInput {
+		m.slashCursor, m.slashDismissed = 0, false
+	}
 	m.viewport, vpCmd = m.viewport.Update(msg)
 	m.spinner, spCmd = m.spinner.Update(msg)
 	cmds = append(cmds, tiCmd, vpCmd, spCmd)
@@ -1417,10 +1472,10 @@ func renderWelcomeBanner(width int, version, provider, model, mode, branch strin
 	}
 
 	if provider == "" {
-		provider = "anthropic"
+		provider = "Not selected"
 	}
 	if model == "" {
-		model = "claude-sonnet-5-5"
+		model = "Not selected"
 	}
 
 	var details []string
@@ -1438,7 +1493,7 @@ func renderWelcomeBanner(width int, version, provider, model, mode, branch strin
 			styles.SystemInfo.Render("Tab: mode"),
 			styles.SystemInfo.Render("Ctrl+O: tools"),
 			styles.SystemInfo.Render("Ctrl+C: quit"),
-			styles.SystemInfo.Render("/settings  /models"),
+			styles.SystemInfo.Render("/: commands"),
 		)
 	} else {
 		tips = fmt.Sprintf(
@@ -1446,7 +1501,7 @@ func renderWelcomeBanner(width int, version, provider, model, mode, branch strin
 			styles.SystemInfo.Render("Tab: mode"),
 			styles.SystemInfo.Render("Ctrl+O: tools"),
 			styles.SystemInfo.Render("Ctrl+C: quit"),
-			styles.SystemInfo.Render("/settings configures a model    /models switches provider"),
+			styles.SystemInfo.Render("/: commands    /models: saved    /settings: edit"),
 		)
 	}
 
@@ -1526,6 +1581,9 @@ func (m *Model) updateViewportContent() {
 func (m Model) View() string {
 	if m.wizard != nil {
 		return lipgloss.Place(m.width, m.height, lipgloss.Center, lipgloss.Center, m.wizard.Render(m.width, m.styles))
+	}
+	if m.modelPicker != nil {
+		return lipgloss.Place(m.width, m.height, lipgloss.Center, lipgloss.Center, m.modelPicker.render(m.width, m.height, m.styles))
 	}
 	if m.sessionPicker != nil {
 		return RenderPickerInPlace(m.sessionPicker, m.width, m.height, m.styles)
@@ -1607,12 +1665,18 @@ func (m Model) View() string {
 		status = truncateVisual(status, m.width)
 	}
 
+	viewport := m.viewport
+	input := m.textarea.View()
+	if menu := m.renderSlashMenu(); menu != "" {
+		viewport.Height = max(1, viewport.Height-strings.Count(menu, "\n")-1)
+		input = menu + "\n" + input
+	}
 	if m.height < 20 {
 		return fmt.Sprintf(
 			"%s\n%s\n%s",
-			m.viewport.View(),
+			viewport.View(),
 			status,
-			m.textarea.View(),
+			input,
 		)
 	}
 
@@ -1644,9 +1708,9 @@ func (m Model) View() string {
 
 	return fmt.Sprintf(
 		"%s\n%s\n%s\n%s",
-		m.viewport.View(),
+		viewport.View(),
 		status,
-		m.textarea.View(),
+		input,
 		help,
 	)
 }

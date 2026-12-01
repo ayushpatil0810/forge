@@ -11,6 +11,14 @@ import (
 )
 
 func TestNewProviderFactory(t *testing.T) {
+	if _, err := llm.NewProvider(llm.ProviderConfig{}); err == nil {
+		t.Fatal("blank configuration selected a provider")
+	}
+	for _, provider := range []string{"anthropic", "openai", "gemini", "ollama", "lmstudio"} {
+		if _, err := llm.NewProvider(llm.ProviderConfig{Provider: provider, APIKey: "test-key"}); err == nil {
+			t.Fatalf("%s selected a default model", provider)
+		}
+	}
 	// Test mock provider
 	pMock, err := llm.NewProvider(llm.ProviderConfig{Provider: "mock"})
 	if err != nil {
@@ -24,6 +32,7 @@ func TestNewProviderFactory(t *testing.T) {
 	pAnthropic, err := llm.NewProvider(llm.ProviderConfig{
 		Provider: "anthropic",
 		APIKey:   "test-key",
+		Model:    "fixture-model",
 	})
 	if err != nil {
 		t.Fatalf("failed to create anthropic provider: %v", err)
@@ -36,6 +45,7 @@ func TestNewProviderFactory(t *testing.T) {
 	pOpenAI, err := llm.NewProvider(llm.ProviderConfig{
 		Provider: "openai",
 		APIKey:   "test-key",
+		Model:    "fixture-model",
 	})
 	if err != nil {
 		t.Fatalf("failed to create openai provider: %v", err)
@@ -48,6 +58,7 @@ func TestNewProviderFactory(t *testing.T) {
 	pGemini, err := llm.NewProvider(llm.ProviderConfig{
 		Provider: "gemini",
 		APIKey:   "test-key",
+		Model:    "fixture-model",
 	})
 	if err != nil {
 		t.Fatalf("failed to create gemini provider: %v", err)

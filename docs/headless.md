@@ -31,8 +31,8 @@ Headless commands do not open the setup screen. They use the provider and model 
 | `--max-turns` | `integer` | `40` | Hard cap on the number of turns / model roundtrips before stopping. |
 | `--yes` | `bool` | `false` | Auto-approve non-dangerous file edits and ordinary shell commands. |
 | `--yolo` | `bool` | `false` | Auto-approve actions that are not on the safety floor. Dangerous commands and protected paths are still denied. |
-| `--provider` | `string` | `"anthropic"` | LLM provider override (`anthropic`, `openai`, `gemini`, `mock`). |
-| `--model` | `string` | Saved model, or the built-in fallback | Model ID sent to the provider. This is the ID you type, not a menu. |
+| `--provider` | `string` | Saved provider | Select `anthropic`, `openai`, `gemini`, `ollama`, `lmstudio`, or `mock`. |
+| `--model` | `string` | Saved model | Exact model ID sent to the provider. Pass both `--provider` and `--model` for a fresh configuration. |
 | `--base-url` | `string` | `""` | Custom API base URL (e.g. for Ollama `http://localhost:11434/v1`). |
 | `--root` | `string` | `"."` | Workspace root directory. |
 | `--shell` | `string` | *(auto)* | Host shell executable (`pwsh`, `powershell.exe`, `bash`, `cmd.exe`). |

@@ -25,46 +25,10 @@ import (
 const (
 	defaultEndpoint   = "https://api.anthropic.com/v1/messages"
 	defaultAPIVersion = "2023-06-01"
-	// Default model is claude-sonnet-5-5: active flagship offering the optimal
-	// balance of reasoning capability, 1M context window, and price ($2/M in, $10/M out).
-	defaultModel   = "claude-sonnet-5-5"
-	maxRetries     = 3
-	initialBackoff = 300 * time.Millisecond
-	maxBackoff     = 8 * time.Second
+	maxRetries        = 3
+	initialBackoff    = 300 * time.Millisecond
+	maxBackoff        = 8 * time.Second
 )
-
-// Active, non-deprecated Anthropic models per official documentation.
-// Retired models (claude-3-5-sonnet-*, claude-3-5-haiku-*, claude-3-7-sonnet-*) have been removed.
-var catalog = []llm.ModelInfo{
-	{
-		ID:            "claude-sonnet-5-5",
-		Name:          "Claude Sonnet 5.5",
-		ContextWindow: 1000000,
-		InputPrice:    2.00,
-		OutputPrice:   10.00,
-	},
-	{
-		ID:            "claude-opus-5-5",
-		Name:          "Claude Opus 5.5",
-		ContextWindow: 1000000,
-		InputPrice:    4.00,
-		OutputPrice:   20.00,
-	},
-	{
-		ID:            "claude-haiku-5-5",
-		Name:          "Claude Haiku 5.5",
-		ContextWindow: 1000000,
-		InputPrice:    0.10,
-		OutputPrice:   0.50,
-	},
-	{
-		ID:            "claude-fable-5-2",
-		Name:          "Claude Fable 5.2",
-		ContextWindow: 1000000,
-		InputPrice:    8.00,
-		OutputPrice:   40.00,
-	},
-}
 
 func init() {
 	llm.RegisterProvider("anthropic", func(cfg llm.ProviderConfig) (llm.Provider, error) {
@@ -103,9 +67,9 @@ func New(cfg Config) (*Provider, error) {
 		return nil, errors.New("anthropic: ANTHROPIC_API_KEY environment variable is required; please set it or run 'forge auth login anthropic'")
 	}
 
-	model := cfg.Model
+	model := strings.TrimSpace(cfg.Model)
 	if model == "" {
-		model = defaultModel
+		return nil, errors.New("anthropic: model ID is required")
 	}
 
 	endpoint := cfg.Endpoint
@@ -132,7 +96,7 @@ func (p *Provider) Name() string {
 }
 
 func (p *Provider) Models() []llm.ModelInfo {
-	return catalog
+	return nil
 }
 
 type anthropicTool struct {
@@ -153,15 +117,6 @@ type anthropicRequest struct {
 	Messages  []anthropicMessage `json:"messages"`
 	Tools     []anthropicTool    `json:"tools,omitempty"`
 	Stream    bool               `json:"stream"`
-}
-
-func (p *Provider) calculateCost(usage *llm.Usage) float64 {
-	for _, m := range catalog {
-		if m.ID == p.model {
-			return (float64(usage.InputTokens)*m.InputPrice + float64(usage.OutputTokens)*m.OutputPrice) / 1_000_000
-		}
-	}
-	return 0
 }
 
 func (p *Provider) Stream(ctx context.Context, req llm.Request) (<-chan llm.StreamEvent, error) {
@@ -476,7 +431,7 @@ func (p *Provider) dispatchSSE(ctx context.Context, eventType string, data []byt
 		}
 		if err := json.Unmarshal(data, &startEv); err == nil && startEv.Message.Usage.InputTokens > 0 {
 			usage.InputTokens = startEv.Message.Usage.InputTokens
-			usage.Cost = p.calculateCost(usage)
+
 			select {
 			case ch <- llm.StreamEvent{Type: llm.StreamUsage, Usage: &llm.Usage{InputTokens: usage.InputTokens, OutputTokens: usage.OutputTokens, Cost: usage.Cost}}:
 			case <-ctx.Done():
@@ -492,7 +447,7 @@ func (p *Provider) dispatchSSE(ctx context.Context, eventType string, data []byt
 		}
 		if err := json.Unmarshal(data, &deltaEv); err == nil && deltaEv.Usage.OutputTokens > 0 {
 			usage.OutputTokens = deltaEv.Usage.OutputTokens
-			usage.Cost = p.calculateCost(usage)
+
 			select {
 			case ch <- llm.StreamEvent{Type: llm.StreamUsage, Usage: &llm.Usage{InputTokens: usage.InputTokens, OutputTokens: usage.OutputTokens, Cost: usage.Cost}}:
 			case <-ctx.Done():

@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/ayushpatil0810/forge/internal/agent"
+	"github.com/ayushpatil0810/forge/internal/config"
 	"github.com/ayushpatil0810/forge/internal/llm/mock"
 	tea "github.com/charmbracelet/bubbletea"
 )
@@ -122,6 +123,12 @@ func TestTUI_Commands_CostAndBudget(t *testing.T) {
 }
 
 func TestTUI_ModelSwitch_ApproachingWindowWarning(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	if err := config.SaveUserModel("openai", "gpt-4o", "", 128000, 2.5, 10); err != nil {
+		t.Fatal(err)
+	}
 	t.Setenv("OPENAI_API_KEY", "fixture-key")
 	p := mock.New()
 	s := agent.NewLocal(agent.Config{
@@ -171,7 +178,7 @@ func TestTUI_ModelSwitch_ApproachingWindowWarning(t *testing.T) {
 		t.Fatalf("expected forced switch to succeed, got:\n%s", viewForced)
 	}
 	if !m.price.Known || m.price.InputPrice != 2.50 || m.price.OutputPrice != 10 {
-		t.Fatalf("expected the selected model's catalog prices, got %+v", m.price)
+		t.Fatalf("expected the selected model's saved prices, got %+v", m.price)
 	}
 	m.textarea.SetValue("/model fixture-unpriced")
 	newM, _ = m.Update(tea.KeyMsg{Type: tea.KeyEnter})

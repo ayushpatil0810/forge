@@ -51,7 +51,7 @@ func TestRootCmdMissingAPIKeyFailsFast(t *testing.T) {
 	t.Setenv("ANTHROPIC_API_KEY", "")
 	_ = keyring.Delete(credentials.ServiceName, "anthropic")
 	cmd := newRootCmd()
-	cmd.SetArgs([]string{"hello"})
+	cmd.SetArgs([]string{"--provider", "anthropic", "--model", "fixture-model", "hello"})
 
 	err := cmd.Execute()
 	if err == nil {
@@ -73,7 +73,7 @@ func TestStoredKeyDoesNotReachNetwork(t *testing.T) {
 	t.Cleanup(func() { _ = keyring.Delete(credentials.ServiceName, "anthropic") })
 
 	cmd := newRootCmd()
-	cmd.SetArgs([]string{"run", "--yes", "--output", "text", "hello"})
+	cmd.SetArgs([]string{"run", "--provider", "anthropic", "--model", "fixture-model", "--yes", "--output", "text", "hello"})
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	err := cmd.ExecuteContext(ctx)
@@ -132,8 +132,8 @@ func TestConfigSubcommand(t *testing.T) {
 	}
 
 	got := out.String()
-	if !strings.Contains(got, `"provider":`) || !strings.Contains(got, `"model":`) {
-		t.Fatalf("expected JSON config output, got: %s", got)
+	if !strings.Contains(got, `"max_turns":`) || strings.Contains(got, `"provider":`) || strings.Contains(got, `"model":`) {
+		t.Fatalf("expected JSON config without a default provider or model, got: %s", got)
 	}
 }
 

@@ -18,24 +18,24 @@ Forge supports both hosted cloud providers (OpenAI, Anthropic, Google Gemini) an
 
 ## First launch
 
-Run `forge` with no arguments. When no hosted provider has a saved key, the terminal opens a setup screen:
+Run `forge` with no arguments. The terminal opens setup when the provider or model is missing, or a hosted provider needs credentials:
 
 1. Choose a provider.
 2. Paste an API key. Hosted keys are saved in the OS keychain. Ollama and LM Studio skip this step.
-3. Type the model ID you want. There is no list to pick from. Use the ID published by your provider, then press Enter.
+3. Type the exact model ID from your provider. Optionally add a custom endpoint, context window, and prices, then press Enter to save.
 
-The choice is saved in `~/.forge/config.json` as `provider` and `model`. The key is not written to that file.
+Forge saves the active selection and adds the model to your list in `~/.forge/config.json`. Credentials stay in the OS keychain.
 
 | Command | What it does |
 | :--- | :--- |
-| `/settings` | Run setup again: provider, API key, and model ID. |
-| `/models` | Switch provider and type a model ID. Skips the key when one is already saved. |
+| `/settings` | Add a model or edit a saved model, its endpoint, and metadata. Use the credential step to replace or remove a stored key. |
+| `/models` | Pick a saved model with its provider and endpoint, or add a model. |
 | `/model <id>` | Switch to that model ID without leaving the chat. |
 | `/provider` | Show the supported providers and which one is active. |
-| `/provider <name>` | Switch provider immediately and use that provider's built-in fallback model ID. Use `/model <id>` or `/models` to type a different ID. |
+| `/provider <name>` | Pick a saved model for that provider. To switch directly, use `/provider <name> <model ID>`. |
 | `/auth` | Show whether each provider has a saved key. Keys are masked. |
 
-Press Esc on the first setup step to enter the chat without saving a model. The next message opens setup again.
+Type `/` in chat to see commands, then type a prefix to filter. Use the arrow keys to move, Enter to run, Tab to complete, and Esc to close. Press Esc on the first setup step to enter the chat before saving a model. The next message opens setup again.
 
 `forge run` and `forge <prompt>` do not open this screen. They use the saved provider, model, and key. A missing key there exits with an error.
 
@@ -101,9 +101,9 @@ Copy the ID from the provider that issued your key:
 - Ollama: the name you pulled, such as the tag printed by `ollama list`
 - LM Studio: the ID shown by the local server
 
-If the ID matches one Forge already knows, `/model <id>` checks the current conversation against that model's context window. A conversation over the window is refused, and one over 80% of the window shows a warning. Any other ID is accepted. Cost for an unknown ID is shown as `n/a`.
+If you saved a context window for the model, `/model <id>` checks the current conversation against it. A conversation over the window is refused, and one over 80% of the window shows a warning. Any other ID is accepted. Cost for an unknown ID is shown as `n/a`.
 
-Until you save a choice, a headless run with no `--model` flag uses a built-in fallback: `claude-sonnet-5-5` for Anthropic, `gpt-4o` for OpenAI, `gemini-2.5-pro` for Gemini, `llama3.3` for Ollama, and `model` for LM Studio. The setup screen does not offer these as a menu.
+A fresh headless run needs an explicit provider and model. Set `FORGE_PROVIDER` and `FORGE_MODEL` or pass `--provider` and `--model`.
 
 ### Local servers
 

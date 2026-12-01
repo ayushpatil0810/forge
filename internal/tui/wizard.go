@@ -1,11 +1,12 @@
 package tui
 
 import (
-	"context"
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 
+	"github.com/ayushpatil0810/forge/internal/agent"
 	"github.com/ayushpatil0810/forge/internal/credentials"
 	tea "github.com/charmbracelet/bubbletea"
 )
@@ -24,15 +25,17 @@ type WizardState struct {
 	ProviderIndex      int
 	Providers          []string
 	KeyInput           string
-	DetectedLocal      string
 	ModelInput         string
 	ContextWindowInput string
 	PriceInInput       string
 	PriceOutInput      string
-	ActiveField        int // 0: ModelInput, 1: ContextWindowInput, 2: PriceInInput, 3: PriceOutInput
+	BaseURLInput       string
+	ActiveField        int
 	StatusMsg          string
-	// switchOnly skips the key step when a key is already stored.
-	switchOnly bool
+	settings           bool
+	initialProvider    string
+	initialEndpoint    string
+	removeKey          bool
 }
 
 func NewWizardState() *WizardState {
@@ -44,19 +47,11 @@ func NewWizardState() *WizardState {
 	return w
 }
 
-// NewModelSwitcher opens the provider and model list used by /models.
-// A hosted provider that has no saved key still asks for one.
-func NewModelSwitcher() *WizardState {
-	w := NewWizardState()
-	w.switchOnly = true
-	return w
-}
-
 func (w *WizardState) CurrentProvider() string {
 	if w.ProviderIndex >= 0 && w.ProviderIndex < len(w.Providers) {
 		return w.Providers[w.ProviderIndex]
 	}
-	return "anthropic"
+	return ""
 }
 
 func (w *WizardState) ProviderDisplayName(p string) string {
@@ -103,6 +98,9 @@ func (w *WizardState) Update(msg tea.Msg) (bool, tea.Cmd) {
 	// When typing API key in Step 2, capture all printable runes and control keys directly
 	if w.Step == wizardStepKey {
 		p := w.CurrentProvider()
+		if keyMsg.Type != tea.KeyCtrlD {
+			w.removeKey = false
+		}
 		switch keyMsg.String() {
 		case "backspace":
 			if len(w.KeyInput) > 0 {
@@ -112,19 +110,37 @@ func (w *WizardState) Update(msg tea.Msg) (bool, tea.Cmd) {
 		case "enter":
 			if p != "ollama" && p != "lmstudio" {
 				if strings.TrimSpace(w.KeyInput) == "" {
-					w.StatusMsg = "API key cannot be empty. Press Esc to skip."
-					return false, nil
-				}
-				// Save key to OS keychain
-				mgr := credentials.NewManager(nil)
-				if _, err := mgr.Store(p, w.KeyInput, false); err != nil {
-					w.StatusMsg = "Could not save the API key. Check the OS keychain and try again."
-					return false, nil
+					if !w.providerHasKey(p) {
+						w.StatusMsg = "Enter an API key to continue."
+						return false, nil
+					}
+				} else {
+					if _, err := credentials.NewManager(nil).Store(p, w.KeyInput, false); err != nil {
+						w.StatusMsg = "Could not save the API key. Check the OS keychain and try again."
+						return false, nil
+					}
 				}
 				w.KeyInput = ""
 			}
 			w.StatusMsg = ""
 			w.Step = wizardStepModel
+			return false, nil
+		case "ctrl+d":
+			if !w.settings || p == "ollama" || p == "lmstudio" {
+				return false, nil
+			}
+			if !w.removeKey {
+				w.removeKey = true
+				w.StatusMsg = "Press Ctrl+D again to remove stored credentials."
+				return false, nil
+			}
+			w.removeKey = false
+			if err := credentials.NewManager(nil).Delete(p); err != nil {
+				w.StatusMsg = "Could not remove stored credentials. Check the OS keychain and try again."
+			} else {
+				w.KeyInput = ""
+				w.StatusMsg = "Stored credentials removed. Running sessions and environment keys may still be active."
+			}
 			return false, nil
 		default:
 			if p != "ollama" && p != "lmstudio" {
@@ -138,59 +154,49 @@ func (w *WizardState) Update(msg tea.Msg) (bool, tea.Cmd) {
 	}
 
 	if w.Step == wizardStepModel {
+		fields := []*string{&w.ModelInput, &w.ContextWindowInput, &w.PriceInInput, &w.PriceOutInput, &w.BaseURLInput}
 		switch keyMsg.String() {
 		case "tab":
-			w.ActiveField = (w.ActiveField + 1) % 4
+			w.ActiveField = (w.ActiveField + 1) % len(fields)
 			return false, nil
 		case "shift+tab":
-			w.ActiveField = (w.ActiveField + 3) % 4
+			w.ActiveField = (w.ActiveField + len(fields) - 1) % len(fields)
 			return false, nil
 		case "backspace":
-			switch w.ActiveField {
-			case 0:
-				if len(w.ModelInput) > 0 {
-					w.ModelInput = w.ModelInput[:len(w.ModelInput)-1]
-				}
-			case 1:
-				if len(w.ContextWindowInput) > 0 {
-					w.ContextWindowInput = w.ContextWindowInput[:len(w.ContextWindowInput)-1]
-				}
-			case 2:
-				if len(w.PriceInInput) > 0 {
-					w.PriceInInput = w.PriceInInput[:len(w.PriceInInput)-1]
-				}
-			case 3:
-				if len(w.PriceOutInput) > 0 {
-					w.PriceOutInput = w.PriceOutInput[:len(w.PriceOutInput)-1]
-				}
+			field := fields[w.ActiveField]
+			runes := []rune(*field)
+			if len(runes) > 0 {
+				*field = string(runes[:len(runes)-1])
 			}
-			return false, nil
 		case "enter":
-			if strings.TrimSpace(w.ModelInput) == "" {
+			if w.SelectedModel() == "" {
 				w.StatusMsg = "Enter the model ID you want to use."
 				w.ActiveField = 0
 				return false, nil
 			}
-			w.ModelInput = strings.TrimSpace(w.ModelInput)
-			w.StatusMsg = ""
+			if cw := strings.TrimSpace(w.ContextWindowInput); cw != "" && w.ContextWindow() <= 0 {
+				w.StatusMsg = "Enter a positive whole number for context window, or leave it blank."
+				w.ActiveField = 1
+				return false, nil
+			}
+			for i, input := range []string{w.PriceInInput, w.PriceOutInput} {
+				if input = strings.TrimSpace(input); input != "" {
+					if price, err := strconv.ParseFloat(input, 64); err != nil || price <= 0 || math.IsNaN(price) || math.IsInf(price, 0) {
+						w.StatusMsg = "Enter a positive price or leave the field blank."
+						w.ActiveField = i + 2
+						return false, nil
+					}
+				}
+			}
 			w.Step = wizardStepDone
-			return false, nil
+			return true, nil
 		default:
 			if len(keyMsg.Runes) > 0 {
-				switch w.ActiveField {
-				case 0:
-					w.ModelInput += string(keyMsg.Runes)
-				case 1:
-					w.ContextWindowInput += string(keyMsg.Runes)
-				case 2:
-					w.PriceInInput += string(keyMsg.Runes)
-				case 3:
-					w.PriceOutInput += string(keyMsg.Runes)
-				}
+				*fields[w.ActiveField] += string(keyMsg.Runes)
 				w.StatusMsg = ""
 			}
-			return false, nil
 		}
+		return false, nil
 	}
 
 	switch keyMsg.String() {
@@ -222,34 +228,10 @@ func (w *WizardState) Update(msg tea.Msg) (bool, tea.Cmd) {
 		switch w.Step {
 		case wizardStepProvider:
 			p := w.CurrentProvider()
-			if w.switchOnly && w.providerHasKey(p) {
-				w.StatusMsg = ""
-				w.Step = wizardStepModel
-				break
-			}
-			if p == "ollama" || p == "lmstudio" {
-				ollama, lm := credentials.ProbeLocalServers(context.Background())
-				if p == "ollama" && ollama {
-					w.DetectedLocal = "✓ Ollama server detected on 127.0.0.1:11434"
-				} else if p == "lmstudio" && lm {
-					w.DetectedLocal = "✓ LM Studio server detected on 127.0.0.1:1234"
-				} else {
-					w.DetectedLocal = "Local server not detected on loopback. (You can start it later)."
-				}
+			if p == w.initialProvider {
+				w.BaseURLInput = w.initialEndpoint
 			}
 			w.Step = wizardStepKey
-
-		case wizardStepDone:
-			// Finished
-			return true, nil
-		}
-
-	default:
-		if w.Step == wizardStepDone {
-			if keyMsg.String() == "d" || keyMsg.String() == "D" {
-				// User chose to run demo
-				return true, nil
-			}
 		}
 	}
 
@@ -284,18 +266,12 @@ func (w *WizardState) PriceOut() float64 {
 }
 
 func (w *WizardState) Render(width int, styles Styles) string {
-	boxWidth := width - 6
-	if boxWidth < 50 {
-		boxWidth = 50
-	}
-	if boxWidth > 78 {
-		boxWidth = 78
-	}
+	boxWidth := max(16, min(width-2, 78))
 
 	var sb strings.Builder
 	heading := "Welcome to Forge"
-	if w.switchOnly {
-		heading = "Switch model"
+	if w.settings {
+		heading = "Model settings"
 	}
 	step := int(w.Step)
 	if step > 3 {
@@ -326,12 +302,11 @@ func (w *WizardState) Render(width int, styles Styles) string {
 		p := w.CurrentProvider()
 		if p == "ollama" || p == "lmstudio" {
 			fmt.Fprintf(&sb, "Local Provider: %s\n\n", strings.ToUpper(p))
-			sb.WriteString(styles.SystemInfo.Render(w.DetectedLocal) + "\n\n")
 			sb.WriteString("No API key required for local models.\n")
 			sb.WriteString(styles.UserPrompt.Render("Press Enter to continue.") + "\n\n")
 		} else {
 			fmt.Fprintf(&sb, "Enter API Key for %s:\n\n", strings.ToUpper(p))
-			masked := strings.Repeat("•", len(w.KeyInput))
+			masked := strings.Repeat("•", min(len(w.KeyInput), max(8, boxWidth-12)))
 			if masked == "" {
 				masked = "(paste key here)"
 			}
@@ -344,15 +319,18 @@ func (w *WizardState) Render(width int, styles Styles) string {
 			if w.StatusMsg != "" {
 				sb.WriteString(styles.ErrorText.Render(w.StatusMsg) + "\n\n")
 			}
-			sb.WriteString(styles.UserPrompt.Render("Press Enter to save to keychain, or Esc to skip."))
+			sb.WriteString("If a credential is already configured, leave the field blank.\n")
+			sb.WriteString(styles.UserPrompt.Render("Enter: continue · Esc: cancel"))
+			if w.settings {
+				sb.WriteString(" · Ctrl+D: remove stored key")
+			}
 		}
 
 	case wizardStepModel:
 		p := w.CurrentProvider()
 		fmt.Fprintf(&sb, "Enter model configuration for %s:\n\n", strings.ToUpper(p))
-		sb.WriteString(styles.SystemInfo.Render("used for cost display and for warning before the context fills; leave blank if unsure") + "\n\n")
 
-		mShown := w.ModelInput
+		mShown := agent.RedactSecrets(w.ModelInput)
 		if mShown == "" {
 			mShown = "(type model ID)"
 		}
@@ -369,50 +347,25 @@ func (w *WizardState) Render(width int, styles Styles) string {
 			poShown = "(optional, e.g. 10.00)"
 		}
 
-		f0, f1, f2, f3 := "  ", "  ", "  ", "  "
-		switch w.ActiveField {
-		case 0:
-			f0 = "❯ "
-		case 1:
-			f1 = "❯ "
-		case 2:
-			f2 = "❯ "
-		case 3:
-			f3 = "❯ "
+		endpoint := agent.RedactSecrets(w.BaseURLInput)
+		if endpoint == "" {
+			endpoint = "(provider endpoint)"
 		}
-
-		configBox := fmt.Sprintf("%sModel ID: %s\n%sContext window: %s\n%sInput price ($/M): %s\n%sOutput price ($/M): %s",
-			f0, mShown, f1, cwShown, f2, piShown, f3, poShown)
-		sb.WriteString(styles.BorderBox.Render(configBox) + "\n\n")
+		for i, row := range []string{"Model ID: " + mShown, "Context window: " + cwShown, "Input price ($/M): " + piShown, "Output price ($/M): " + poShown, "Endpoint: " + endpoint} {
+			prefix := "  "
+			if w.ActiveField == i {
+				prefix = "❯ "
+			}
+			sb.WriteString(truncateVisual(prefix+row, max(12, boxWidth-4)) + "\n")
+		}
+		sb.WriteString("\n")
 
 		if w.StatusMsg != "" {
 			sb.WriteString(styles.ErrorText.Render(w.StatusMsg) + "\n\n")
 		}
-		sb.WriteString(styles.UserPrompt.Render("Press Enter to use this model, or Tab to edit optional fields."))
+		sb.WriteString(styles.UserPrompt.Render("Enter: save and use · Tab: next field · Esc: cancel"))
 
-	case wizardStepDone:
-		done := "✓ Setup completed successfully!"
-		if w.switchOnly {
-			done = "✓ Model switched."
-		}
-		sb.WriteString(styles.ToolCardSuccess.Render(done) + "\n\n")
-		p := w.CurrentProvider()
-		fmt.Fprintf(&sb, "Active Provider: %s\nModel:           %s\n", strings.ToUpper(p), w.SelectedModel())
-		cw := w.ContextWindow()
-		cwText := "unknown"
-		if cw > 0 {
-			cwText = fmt.Sprintf("%d tokens", cw)
-		}
-		fmt.Fprintf(&sb, "Context Window:  %s\n", cwText)
-		pi := w.PriceIn()
-		po := w.PriceOut()
-		if pi > 0 || po > 0 {
-			fmt.Fprintf(&sb, "Prices ($/M):    in $%.2f, out $%.2f\n\n", pi, po)
-		} else {
-			sb.WriteString("Prices ($/M):    unknown\n\n")
-		}
-		sb.WriteString(styles.UserPrompt.Render("• Press Enter to start coding\n• Or press 'd' to run the interactive demo\n"))
 	}
 
-	return styles.BorderBox.Width(boxWidth).Padding(1, 2).Render(sb.String())
+	return styles.BorderBox.Width(boxWidth).MaxWidth(boxWidth+2).Padding(1, 2).Render(sb.String())
 }

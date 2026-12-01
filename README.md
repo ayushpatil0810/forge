@@ -39,7 +39,7 @@ It gives developers an autonomous programming partner directly in the terminalâ€
 | **LM Studio (Local)** | Local runtime | Contract-tested; OpenAI-compatible local server |
 | **Mock Replayer** | Production ready | Verified in CI test suite |
 
-Forge does not ship a model menu. On first launch you type the model ID from your provider. See [docs/providers.md](docs/providers.md) and [docs/local-models.md](docs/local-models.md).
+On first launch, type the model ID from your provider. Use `/models` to switch among models you have saved. See [docs/providers.md](docs/providers.md) and [docs/local-models.md](docs/local-models.md).
 
 ---
 
@@ -112,7 +112,7 @@ Open Forge in the repository you want to work in:
 forge
 ```
 
-When a hosted provider has no saved key, Forge opens a setup screen:
+Forge opens setup when the provider or model is missing, or a hosted provider needs credentials:
 
 1. Choose a provider: Anthropic, OpenAI, Gemini, Ollama, or LM Studio.
 2. Paste an API key for a hosted provider. The key is stored in the OS keychain and is not written to a config file. Ollama and LM Studio do not ask for a key.
@@ -120,15 +120,15 @@ When a hosted provider has no saved key, Forge opens a setup screen:
 
 You do not set an environment variable to open the app. If `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, or `GEMINI_API_KEY` is already set, that value is used instead of the saved key.
 
-After setup, the chat screen is where you send messages. These commands reopen setup later:
+After setup, the chat screen is where you send messages. Use these commands to manage or switch models:
 
 | Command | What it does |
 | :--- | :--- |
 | `/settings` | Choose the provider again, replace the API key, and type a model ID. |
-| `/models` | Switch provider and type a model ID. A provider that already has a saved key skips the key step. |
+| `/models` | Pick a saved model or add one. |
 | `/model <id>` | Switch to that model ID immediately. |
 
-`forge run "prompt"` and `forge "prompt"` do not open the setup screen. Run `forge` once so a provider, model, and key are saved, or set that provider's environment variable, before a headless run.
+`forge run "prompt"` and `forge "prompt"` do not open the setup screen. Run `forge` once to save a provider and model, or pass `--provider` and `--model`. Hosted providers also need a credential.
 
 ### 3. Other ways to run
 

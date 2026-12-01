@@ -35,6 +35,7 @@ func TestBudget_UnknownPriceRefusesToStartWithExitCode2(t *testing.T) {
 	// Set model to custom-unknown-model with --max-cost
 	cmd.SetArgs([]string{
 		"run",
+		"--provider", "anthropic",
 		"--model", "my-custom-unlisted-model",
 		"--max-cost", "5.0",
 		"hello",
