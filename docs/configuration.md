@@ -24,8 +24,8 @@ Every configuration option supported by Forge:
 
 | Key | Type | Default | Environment Variable | CLI Flag | Description |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| `provider` | `string` | `"anthropic"` | `FORGE_PROVIDER` | `--provider` | Default LLM provider (`anthropic`, `openai`, `gemini`, `mock`). |
-| `model` | `string` | `"claude-sonnet-5-5"` | `FORGE_MODEL` | `--model` | Model ID sent to the provider. First launch asks you to type it. The default applies only when no model has been saved and `--model` / `FORGE_MODEL` are unset. |
+| `provider` | `string` | Unset | `FORGE_PROVIDER` | `--provider` | Selected provider (`anthropic`, `openai`, `gemini`, `ollama`, `lmstudio`, `mock`). |
+| `model` | `string` | Unset | `FORGE_MODEL` | `--model` | Exact model ID supplied during setup or on the command line. |
 | `base_url` | `string` | `""` | `FORGE_BASE_URL`; `OPENAI_BASE_URL` only for OpenAI-compatible providers | `--base-url`, `--allow-insecure-base-url` | Custom API base URL. `OPENAI_BASE_URL` applies only when the resolved provider is `openai`, `ollama`, `lmstudio`, or a profile whose kind is one of those. A non-loopback `http://` URL is refused unless `--allow-insecure-base-url` is set. Loopback `http://` is always allowed. |
 | `max_turns` | `integer` | `40` | `FORGE_MAX_TURNS` | `--max-turns` | Maximum number of turns in an agent turn loop before stopping. |
 | `max_tokens` | `integer` | `4096` | `FORGE_MAX_TOKENS` | `--max-tokens` | Maximum token generation limit per model request. |
@@ -48,7 +48,7 @@ Every configuration option supported by Forge:
 | `redaction.tool_output` | `boolean` | `true` | `FORGE_REDACTION_TOOL_OUTPUT` | - | Automatically masks secrets and API keys in tool outputs. |
 | `context` | `object` | `{}` | `FORGE_CONTEXT_WINDOW` | `--context-window`, `--no-auto-compact` | Automatic context compaction and window settings (user config only). |
 | `context.auto_compact` | `boolean` | `true` | - | `--no-auto-compact` | Enable automatic context compaction at tier thresholds. |
-| `context.window` | `integer` | `0` | `FORGE_CONTEXT_WINDOW` | `--context-window` | Context window size override in tokens (0 = use model catalog). |
+| `context.window` | `integer` | `0` | `FORGE_CONTEXT_WINDOW` | `--context-window` | Context window size override in tokens (0 = use saved or server-reported metadata). |
 | `context.tier1_threshold` | `number` | `0.60` | - | - | Tier 1 threshold fraction (clears old tool outputs). |
 | `context.tier2_threshold` | `number` | `0.80` | - | - | Tier 2 threshold fraction (summarizes older conversation turns). |
 | `context.emergency_threshold` | `number` | `0.92` | - | - | Emergency threshold fraction (hard stop if summarization unavailable). |
@@ -58,7 +58,7 @@ Every configuration option supported by Forge:
 | `budget.max_cost` | `number` | `0` | `FORGE_MAX_COST` | `--max-cost` | Maximum cost budget in USD for this session run. |
 | `budget.max_tokens` | `integer` | `0` | `FORGE_MAX_TOKENS` | `--max-tokens` | Maximum cumulative token budget (input + output + compaction) for this session run. |
 | `providers` | `array` | `[]` | - | - | Array of named provider profiles with custom base URLs and default models. |
-| `models` | `object` | `{}` | - | - | User-saved model metadata keyed by `provider/model` (e.g. `anthropic/claude-sonnet-5-5`), containing optional `context_window`, `price_in`, and `price_out` in USD per million tokens (user config only). |
+| `models` | `object` | `{}` | - | - | User-saved models keyed by `provider/model`. Entries preserve the exact `id` and `base_url`. Optional metadata includes `context_window`, `price_in`, and `price_out` in USD per million tokens. User config only. |
 | `context_window` | `integer` | `0` | - | - | Model context window size (user config only, forbidden in project config). |
 | `price_in` | `number` | `0` | - | - | Model input price in USD per million tokens (user config only, forbidden in project config). |
 | `price_out` | `number` | `0` | - | - | Model output price in USD per million tokens (user config only, forbidden in project config). |

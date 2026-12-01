@@ -30,7 +30,7 @@ Budgets can be configured globally in `~/.config/forge/config.json` or locally i
 
 ## Unknown Pricing Safety Check (Exit Code 2)
 
-Forge calculates cost from the input and output tokens the provider reports. Prices are in USD per million tokens. Saved rates override the corresponding catalog rates, and the catalog fills in missing rates for known models. A custom hosted model needs both rates to use a money limit.
+Forge calculates cost from the input and output tokens the provider reports. Prices are in USD per million tokens. A hosted model needs both user-saved rates to use a money limit. Missing pricing is shown as `n/a`.
 
 When a cost budget is configured, Forge exits with **Exit Code 2** if the starting model lacks pricing. Interactive model switches and `/budget` also check that pricing is available. Without a cost budget, Forge can use an unpriced model and displays the cost as `n/a`. In JSON usage, `unpricedCalls` counts responses with unknown costs and `cost` is the subtotal of priced responses.
 
@@ -52,7 +52,7 @@ Set `models.<provider>/<model>.price_in` and `price_out` in `~/.forge/config.jso
 
 ## Interactive TUI Commands
 
-- **/cost** shows the session's input and output tokens, the compaction subset, and total cost. Remaining budget reflects usage during the current run. Forge flags active rates from the built-in catalog as estimates.
+- **/cost** shows the session's input and output tokens, the compaction subset, and total cost. Remaining budget reflects usage during the current run.
 - **/budget [amount]**: Dynamically inspects or raises the active budget without restarting Forge (e.g. `/budget 10.00` or `/budget 200k`). Every budget change is recorded to the tamper-evident audit log.
 - **Status Footer**: Real-time budget progress is visible in the status bar:
   - Cost budget: `$2.50/$10.00`

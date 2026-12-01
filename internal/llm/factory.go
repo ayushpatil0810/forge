@@ -30,19 +30,18 @@ func RegisterProvider(name string, factory ProviderFactory) {
 }
 
 // NewProvider instantiates the configured Provider.
-// Defaults to "anthropic" if Provider is not specified.
 func NewProvider(cfg ProviderConfig) (Provider, error) {
 	factoriesMu.RLock()
 	defer factoriesMu.RUnlock()
 
-	name := strings.ToLower(cfg.Provider)
+	name := strings.ToLower(strings.TrimSpace(cfg.Provider))
 	if name == "" {
-		name = "anthropic"
+		return nil, fmt.Errorf("select a provider and model first")
 	}
 
 	factory, ok := factories[name]
 	if !ok {
-		return nil, fmt.Errorf("unknown provider %q; supported providers: anthropic, openai, gemini, mock", cfg.Provider)
+		return nil, fmt.Errorf("unknown provider %q (supported: anthropic, openai, gemini, ollama, lmstudio, mock)", cfg.Provider)
 	}
 
 	return factory(cfg)

@@ -24,32 +24,10 @@ import (
 // - Models & pricing: https://ai.google.dev/pricing
 const (
 	defaultEndpoint = "https://generativelanguage.googleapis.com"
-	// Default model is gemini-2.5-pro: state-of-the-art multimodal reasoning model
-	// with ~1M context window ($1.25/M in, $10.00/M out).
-	defaultModel   = "gemini-2.5-pro"
-	maxRetries     = 3
-	initialBackoff = 300 * time.Millisecond
-	maxBackoff     = 8 * time.Second
+	maxRetries      = 3
+	initialBackoff  = 300 * time.Millisecond
+	maxBackoff      = 8 * time.Second
 )
-
-// Active Gemini Developer API models per official documentation.
-// Retired models (gemini-2.0-flash) have been removed.
-var catalog = []llm.ModelInfo{
-	{
-		ID:            "gemini-2.5-pro",
-		Name:          "Gemini 2.5 Pro",
-		ContextWindow: 1048576,
-		InputPrice:    1.25,
-		OutputPrice:   10.00,
-	},
-	{
-		ID:            "gemini-2.5-flash",
-		Name:          "Gemini 2.5 Flash",
-		ContextWindow: 1048576,
-		InputPrice:    0.30,
-		OutputPrice:   2.50,
-	},
-}
 
 func init() {
 	llm.RegisterProvider("gemini", func(cfg llm.ProviderConfig) (llm.Provider, error) {
@@ -92,9 +70,9 @@ func New(cfg Config) (*Provider, error) {
 		return nil, errors.New("gemini: GEMINI_API_KEY (or GOOGLE_API_KEY) environment variable is required; please set it or run 'forge auth login gemini'")
 	}
 
-	model := cfg.Model
+	model := strings.TrimSpace(cfg.Model)
 	if model == "" {
-		model = defaultModel
+		return nil, errors.New("gemini: model ID is required")
 	}
 
 	endpoint := cfg.Endpoint
@@ -122,7 +100,7 @@ func (p *Provider) Name() string {
 }
 
 func (p *Provider) Models() []llm.ModelInfo {
-	return catalog
+	return nil
 }
 
 type geminiPart struct {
@@ -169,15 +147,6 @@ type geminiRequest struct {
 	Contents          []geminiContent    `json:"contents"`
 	Tools             []geminiTool       `json:"tools,omitempty"`
 	GenerationConfig  *geminiGenConfig   `json:"generationConfig,omitempty"`
-}
-
-func (p *Provider) calculateCost(usage *llm.Usage) float64 {
-	for _, m := range catalog {
-		if m.ID == p.model {
-			return (float64(usage.InputTokens)*m.InputPrice + float64(usage.OutputTokens)*m.OutputPrice) / 1_000_000
-		}
-	}
-	return 0
 }
 
 func (p *Provider) Stream(ctx context.Context, req llm.Request) (<-chan llm.StreamEvent, error) {
@@ -416,7 +385,7 @@ func (p *Provider) parseSSEStream(ctx context.Context, reader io.Reader, ch chan
 		if chunk.UsageMetadata != nil {
 			currentUsage.InputTokens = chunk.UsageMetadata.PromptTokenCount
 			currentUsage.OutputTokens = chunk.UsageMetadata.CandidatesTokenCount
-			currentUsage.Cost = p.calculateCost(&currentUsage)
+
 			select {
 			case ch <- llm.StreamEvent{
 				Type:  llm.StreamUsage,

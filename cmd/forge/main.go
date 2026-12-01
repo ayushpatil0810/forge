@@ -378,14 +378,11 @@ func newAuthLoginCmd() *cobra.Command {
 	var withKey bool
 	var allowPlaintextFile bool
 	cmd := &cobra.Command{
-		Use:   "login [provider]",
+		Use:   "login <provider>",
 		Short: "Store API credentials in the OS keychain",
-		Args:  cobra.MaximumNArgs(1),
+		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			provider := "anthropic"
-			if len(args) > 0 {
-				provider = strings.ToLower(args[0])
-			}
+			provider := strings.ToLower(args[0])
 
 			if provider == "ollama" || provider == "lmstudio" {
 				cmd.Printf("Provider %q is a local server and does not require an API key.\n", provider)
@@ -728,7 +725,7 @@ type headlessJSONOutput struct {
 }
 
 func modelMetadata(cfg config.Config, provider, model string, overrideWindow int) (llm.ContextInfo, llm.PriceInfo) {
-	entry := cfg.Models[config.ModelKey(provider, model)]
+	entry := cfg.UserModel(provider, model)
 	return llm.ResolveContextInfo(provider, model, overrideWindow, entry.ContextWindow, 0),
 		llm.ResolvePriceInfo(provider, model, entry.PriceIn, entry.PriceOut)
 }
@@ -864,6 +861,8 @@ func runHeadless(ctx context.Context, prompt, outputFormat, permMode string, max
 	activeProvider, activeModel := cfg.Provider, cfg.Model
 	if demoFlag {
 		activeProvider, activeModel = "mock", "demo"
+	} else if strings.TrimSpace(activeProvider) == "" || (strings.TrimSpace(activeModel) == "" && activeProvider != "mock") {
+		return ExitCodeError{Code: 2, Err: errors.New("select a provider and model in Forge setup or pass --provider and --model")}
 	}
 	ctxInfo, priceInfo := modelMetadata(cfg, activeProvider, activeModel, overrideContextWindow)
 	if maxCostBudget > 0 && !priceInfo.Known {
@@ -1328,7 +1327,7 @@ func runInteractive(ctx context.Context) error {
 		activeProvider, activeModel = "mock", "demo"
 	}
 	ctxInfo, priceInfo := modelMetadata(cfg, activeProvider, activeModel, overrideContextWindow)
-	if maxCostBudget > 0 && !priceInfo.Known {
+	if maxCostBudget > 0 && !priceInfo.Known && activeModel != "" {
 		return ExitCodeError{
 			Code: 2,
 			Err:  fmt.Errorf("model %q has unknown pricing; set prices for the model in configuration, or use --max-tokens to enforce a token budget", activeModel),

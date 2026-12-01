@@ -98,6 +98,7 @@ func (AnthropicFixtures) Unauthorized401Body() string {
 func (AnthropicFixtures) CreateProvider(serverURL string) (llm.Provider, error) {
 	return anthropic.New(anthropic.Config{
 		APIKey:   "test-key",
+		Model:    "fixture-model",
 		Endpoint: serverURL,
 	})
 }
@@ -168,6 +169,7 @@ func (OpenAIFixtures) Unauthorized401Body() string {
 func (OpenAIFixtures) CreateProvider(serverURL string) (llm.Provider, error) {
 	return openai.New(openai.Config{
 		APIKey:  "test-key",
+		Model:   "fixture-model",
 		BaseURL: serverURL,
 	})
 }
@@ -234,6 +236,7 @@ func (GeminiFixtures) Unauthorized401Body() string {
 func (GeminiFixtures) CreateProvider(serverURL string) (llm.Provider, error) {
 	return gemini.New(gemini.Config{
 		APIKey:   "test-key",
+		Model:    "fixture-model",
 		Endpoint: serverURL,
 	})
 }

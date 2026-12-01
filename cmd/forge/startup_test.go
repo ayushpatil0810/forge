@@ -41,6 +41,15 @@ func TestOpenInteractiveProviderWithKeySkipsSetup(t *testing.T) {
 	}
 }
 
+func TestCredentialsAloneDoNotChooseModel(t *testing.T) {
+	for _, provider := range []string{"", "anthropic", "ollama"} {
+		p, wizard, err := openInteractiveProvider(provider, "", "", "sk-test", false)
+		if err != nil || !wizard || p.Name() != "unconfigured" {
+			t.Fatalf("provider %q without a model opened chat: %v, %v, %v", provider, p, wizard, err)
+		}
+	}
+}
+
 func TestLocalProviderDoesNotRequireAKey(t *testing.T) {
 	p, wizard, err := openInteractiveProvider("ollama", "llama3.3", "http://127.0.0.1:11434", "", true)
 	if err != nil {

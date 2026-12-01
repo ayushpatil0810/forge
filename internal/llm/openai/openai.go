@@ -25,46 +25,10 @@ import (
 // - Models & pricing: https://openai.com/api/pricing/
 const (
 	defaultBaseURL = "https://api.openai.com/v1"
-	// Default model is gpt-4o: flagship multimodal model with strong reasoning,
-	// 128k context window, and fast inference ($2.50/M in, $10.00/M out).
-	defaultModel   = "gpt-4o"
 	maxRetries     = 3
 	initialBackoff = 300 * time.Millisecond
 	maxBackoff     = 8 * time.Second
 )
-
-// Active OpenAI models per official documentation.
-// Retired legacy models (gpt-3.5-turbo, gpt-4-turbo) have been removed.
-var catalog = []llm.ModelInfo{
-	{
-		ID:            "gpt-4o",
-		Name:          "GPT-4o",
-		ContextWindow: 128000,
-		InputPrice:    2.50,
-		OutputPrice:   10.00,
-	},
-	{
-		ID:            "gpt-4o-mini",
-		Name:          "GPT-4o Mini",
-		ContextWindow: 128000,
-		InputPrice:    0.15,
-		OutputPrice:   0.60,
-	},
-	{
-		ID:            "o1",
-		Name:          "o1",
-		ContextWindow: 200000,
-		InputPrice:    15.00,
-		OutputPrice:   60.00,
-	},
-	{
-		ID:            "o3-mini",
-		Name:          "o3-mini",
-		ContextWindow: 200000,
-		InputPrice:    1.10,
-		OutputPrice:   4.40,
-	},
-}
 
 func init() {
 	llm.RegisterProvider("openai", func(cfg llm.ProviderConfig) (llm.Provider, error) {
@@ -80,17 +44,13 @@ func init() {
 		if baseURL == "" {
 			baseURL = "http://127.0.0.1:11434/v1"
 		}
-		model := cfg.Model
-		if model == "" {
-			model = "llama3.3"
-		}
 		apiKey := cfg.APIKey
 		if apiKey == "" {
 			apiKey = "ollama"
 		}
 		return New(Config{
 			APIKey:  apiKey,
-			Model:   model,
+			Model:   cfg.Model,
 			BaseURL: baseURL,
 		})
 	})
@@ -100,17 +60,13 @@ func init() {
 		if baseURL == "" {
 			baseURL = "http://127.0.0.1:1234/v1"
 		}
-		model := cfg.Model
-		if model == "" {
-			model = "model"
-		}
 		apiKey := cfg.APIKey
 		if apiKey == "" {
 			apiKey = "lm-studio"
 		}
 		return New(Config{
 			APIKey:  apiKey,
-			Model:   model,
+			Model:   cfg.Model,
 			BaseURL: baseURL,
 		})
 	})
@@ -183,9 +139,9 @@ func New(cfg Config) (*Provider, error) {
 		}
 	}
 
-	model := cfg.Model
+	model := strings.TrimSpace(cfg.Model)
 	if model == "" {
-		model = defaultModel
+		return nil, errors.New("openai: model ID is required")
 	}
 
 	client := cfg.Client
@@ -207,7 +163,7 @@ func (p *Provider) Name() string {
 }
 
 func (p *Provider) Models() []llm.ModelInfo {
-	return catalog
+	return nil
 }
 
 func isReasoningModel(model string) bool {
@@ -254,15 +210,6 @@ type openAIRequest struct {
 	StreamOptions       openAIStreamOptions `json:"stream_options"`
 	MaxTokens           int                 `json:"max_tokens,omitempty"`
 	MaxCompletionTokens int                 `json:"max_completion_tokens,omitempty"`
-}
-
-func (p *Provider) calculateCost(usage *llm.Usage) float64 {
-	for _, m := range catalog {
-		if m.ID == p.model {
-			return (float64(usage.InputTokens)*m.InputPrice + float64(usage.OutputTokens)*m.OutputPrice) / 1_000_000
-		}
-	}
-	return 0
 }
 
 func (p *Provider) Stream(ctx context.Context, req llm.Request) (<-chan llm.StreamEvent, error) {
@@ -574,7 +521,7 @@ func (p *Provider) parseSSEStream(ctx context.Context, reader io.Reader, ch chan
 		if chunk.Usage != nil {
 			currentUsage.InputTokens = chunk.Usage.PromptTokens
 			currentUsage.OutputTokens = chunk.Usage.CompletionTokens
-			currentUsage.Cost = p.calculateCost(&currentUsage)
+
 			select {
 			case ch <- llm.StreamEvent{
 				Type:  llm.StreamUsage,

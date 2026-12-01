@@ -33,7 +33,7 @@ func providerNeedsAPIKey(name string) bool {
 // A missing key for a hosted provider opens the setup wizard instead of
 // exiting. Headless runs do not use this path.
 func openInteractiveProvider(name, model, baseURL, apiKey string, missingKey bool) (llm.Provider, bool, error) {
-	if missingKey && providerNeedsAPIKey(name) {
+	if strings.TrimSpace(name) == "" || (strings.TrimSpace(model) == "" && name != "mock") || (missingKey && providerNeedsAPIKey(name)) {
 		return unconfiguredProvider{}, true, nil
 	}
 	p, err := llm.NewProvider(llm.ProviderConfig{

@@ -234,9 +234,11 @@ func (m *Manager) Store(provider, key string, allowPlaintextFile bool) (Source, 
 // Delete removes a stored credential from keychain and fallback file.
 func (m *Manager) Delete(provider string) error {
 	p := strings.ToLower(provider)
-	_ = m.Keyring.Delete(ServiceName, p)
-	_ = m.deleteFallback(p)
-	return nil
+	err := m.Keyring.Delete(ServiceName, p)
+	if errors.Is(err, keyring.ErrNotFound) {
+		err = nil
+	}
+	return errors.Join(err, m.deleteFallback(p))
 }
 
 func (m *Manager) getFallback(provider string) (string, error) {
@@ -294,17 +296,19 @@ func (m *Manager) deleteFallback(provider string) error {
 		return nil
 	}
 	data, err := os.ReadFile(m.FallbackFile)
-	if err != nil {
+	if os.IsNotExist(err) {
 		return nil
+	}
+	if err != nil {
+		return err
 	}
 	var stored map[string]string
 	if err := json.Unmarshal(data, &stored); err != nil {
-		return nil
+		return err
 	}
 	delete(stored, provider)
 	if len(stored) == 0 {
-		_ = os.Remove(m.FallbackFile)
-		return nil
+		return os.Remove(m.FallbackFile)
 	}
 	b, _ := json.MarshalIndent(stored, "", "  ")
 	if err := os.WriteFile(m.FallbackFile, b, 0600); err != nil {

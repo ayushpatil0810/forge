@@ -52,6 +52,7 @@ func TestNormalStreamWithUsageAndThinking(t *testing.T) {
 
 	p, err := anthropic.New(anthropic.Config{
 		APIKey:   "test-key",
+		Model:    "fixture-model",
 		Endpoint: ts.URL,
 	})
 	if err != nil {
@@ -111,7 +112,7 @@ func TestMidStreamError(t *testing.T) {
 	}))
 	defer ts.Close()
 
-	p, err := anthropic.New(anthropic.Config{APIKey: "test", Endpoint: ts.URL})
+	p, err := anthropic.New(anthropic.Config{Model: "fixture-model", APIKey: "test", Endpoint: ts.URL})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -148,7 +149,7 @@ func TestRetryOn429ThenSuccess(t *testing.T) {
 	}))
 	defer ts.Close()
 
-	p, err := anthropic.New(anthropic.Config{APIKey: "test", Endpoint: ts.URL})
+	p, err := anthropic.New(anthropic.Config{Model: "fixture-model", APIKey: "test", Endpoint: ts.URL})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -181,7 +182,7 @@ func TestNoRetryOn401(t *testing.T) {
 	}))
 	defer ts.Close()
 
-	p, err := anthropic.New(anthropic.Config{APIKey: "bad-key", Endpoint: ts.URL})
+	p, err := anthropic.New(anthropic.Config{Model: "fixture-model", APIKey: "bad-key", Endpoint: ts.URL})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -212,7 +213,7 @@ func TestCancellationDuringBackoff(t *testing.T) {
 	}))
 	defer ts.Close()
 
-	p, err := anthropic.New(anthropic.Config{APIKey: "test", Endpoint: ts.URL})
+	p, err := anthropic.New(anthropic.Config{Model: "fixture-model", APIKey: "test", Endpoint: ts.URL})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -241,21 +242,5 @@ func TestCancellationDuringBackoff(t *testing.T) {
 		// Succeeded in terminating on cancel without waiting full backoff
 	case <-time.After(2 * time.Second):
 		t.Fatal("stream did not cancel promptly during backoff")
-	}
-}
-
-func TestModelsCatalog(t *testing.T) {
-	p, err := anthropic.New(anthropic.Config{APIKey: "test"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	models := p.Models()
-	if len(models) < 3 {
-		t.Fatalf("expected at least 3 models in catalog, got %d", len(models))
-	}
-	for _, m := range models {
-		if m.ID == "" || m.Name == "" || m.ContextWindow <= 0 {
-			t.Fatalf("invalid model info: %+v", m)
-		}
 	}
 }
