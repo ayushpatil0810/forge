@@ -65,7 +65,12 @@ func New(cfg Config) *Logger {
 
 // Log writes an audit event. It automatically redacts secrets, assigns sequence numbers,
 // and computes the tamper-evident per-session SHA-256 hash chain.
-func (l *Logger) Log(_ context.Context, sessionID, event, tool, actionSummary, decision, decisionSource string, exitCode *int, durationMs *int64, output string) error {
+func (l *Logger) Log(ctx context.Context, sessionID, event, tool, actionSummary, decision, decisionSource string, exitCode *int, durationMs *int64, output string) error {
+	return l.LogRecord(ctx, Record{SessionID: sessionID, Event: event, Tool: tool, ActionSummary: actionSummary, Decision: decision, DecisionSource: decisionSource, ExitCode: exitCode, DurationMs: durationMs}, output)
+}
+
+// LogRecord appends a record with a timestamp, sequence and hash assigned by the logger.
+func (l *Logger) LogRecord(_ context.Context, rec Record, output string) error {
 	if !l.cfg.Enabled {
 		return nil
 	}
@@ -73,14 +78,12 @@ func (l *Logger) Log(_ context.Context, sessionID, event, tool, actionSummary, d
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
+	sessionID := rec.SessionID
 	seq := l.sessionSeq[sessionID] + 1
 	prevHash := l.sessionLastHash[sessionID]
 	if prevHash == "" {
 		prevHash = GenesisHash
 	}
-
-	// Redact action summary
-	cleanSummary := redact.Redact(actionSummary)
 
 	// Tool output hash and size (never raw output in audit log)
 	var outSHA string
@@ -93,21 +96,14 @@ func (l *Logger) Log(_ context.Context, sessionID, event, tool, actionSummary, d
 		outSHA = hex.EncodeToString(h[:])
 	}
 
-	rec := Record{
-		Timestamp:      time.Now().UTC().Format(time.RFC3339Nano),
-		SessionID:      sessionID,
-		Seq:            seq,
-		Event:          event,
-		Tool:           redact.Redact(tool),
-		ActionSummary:  cleanSummary,
-		Decision:       decision,
-		DecisionSource: redact.Redact(decisionSource),
-		ExitCode:       exitCode,
-		DurationMs:     durationMs,
-		OutputSize:     outSize,
-		OutputSHA256:   outSHA,
-		PrevSHA256:     prevHash,
-	}
+	rec.Timestamp = time.Now().UTC().Format(time.RFC3339Nano)
+	rec.Seq = seq
+	rec.Tool = redact.Redact(rec.Tool)
+	rec.ToolCallID = redact.Redact(rec.ToolCallID)
+	rec.ActionSummary = redact.Redact(rec.ActionSummary)
+	rec.DecisionSource = redact.Redact(rec.DecisionSource)
+	rec.OutputSize, rec.OutputSHA256 = outSize, outSHA
+	rec.PrevSHA256 = prevHash
 
 	recHash, err := ComputeRecordHash(rec)
 	if err != nil {
@@ -122,13 +118,13 @@ func (l *Logger) Log(_ context.Context, sessionID, event, tool, actionSummary, d
 		if err := l.appendRecord(rec); err != nil {
 			return err
 		}
+		l.sessionSeq[sessionID] = seq
+		l.sessionLastHash[sessionID] = recHash
 		return l.writeState(sessionID, seq, recHash)
 	}); err != nil {
 		return l.handleError(err)
 	}
 
-	l.sessionSeq[sessionID] = seq
-	l.sessionLastHash[sessionID] = recHash
 	return nil
 }
 

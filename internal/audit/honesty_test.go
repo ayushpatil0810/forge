@@ -2,6 +2,7 @@ package audit
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -87,6 +88,27 @@ func TestAuditRequiredAndOptional(t *testing.T) {
 	}
 	if err := optional.Log(context.Background(), "s", "decision", "bash", "echo", "deny", "floor", nil, nil, ""); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestAuditChainRecoversAfterStateWriteFailure(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "audit.jsonl")
+	logger := New(Config{Enabled: true, Required: true, Path: path})
+	state := statePath(path)
+	if err := os.Mkdir(state, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := logger.LogRecord(t.Context(), Record{SessionID: "s", Event: "tool_requested"}, ""); !errors.Is(err, ErrRequired) {
+		t.Fatalf("expected required-mode failure from state write, got %v", err)
+	}
+	if err := os.Remove(state); err != nil {
+		t.Fatal(err)
+	}
+	if err := logger.LogRecord(t.Context(), Record{SessionID: "s", Event: "tool_requested"}, ""); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := Verify(path, "s"); err != nil || n != 2 {
+		t.Fatalf("expected both records to verify, got %d, %v", n, err)
 	}
 }
 

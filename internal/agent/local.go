@@ -948,17 +948,59 @@ func (s *local) recordUsage(report *llm.Usage, compaction bool) {
 func (s *local) runToolCall(ctx context.Context, c llm.ToolCall) llm.Message {
 	safeName, safeInput := redact.Redact(c.Name), redact.JSON(string(c.Input))
 	te := ToolFinishedPayload{ID: c.ID, Name: safeName, Status: ToolPending}
+	t, ok := s.cfg.Tools.Get(c.Name)
+	auditCtx := context.WithoutCancel(ctx)
+	summary := ""
+	if ok && s.cfg.AuditLogger != nil {
+		summary = audit.SummarizeAction(c.Name, string(c.Input))
+	}
+	logAudit := func(rec audit.Record, output string) string {
+		rec.SessionID, rec.Tool, rec.ToolCallID, rec.ActionSummary = s.id, c.Name, c.ID, summary
+		return s.writeToolAudit(auditCtx, rec, output)
+	}
+	var auditBlocked bool
+	var exitCode *int
+	var fullOutput string
+	preflight := func(rec audit.Record) string {
+		if msg := logAudit(rec, ""); msg != "" {
+			auditBlocked = true
+			return "tool blocked before execution because audit logging failed: " + msg
+		}
+		return ""
+	}
 	result := func(status ToolStatus, out string, errMsg string, start time.Time) llm.Message {
 		te.Status, te.Result, te.Error = status, redact.Redact(out), redact.Redact(errMsg)
+		var duration *int64
 		if !start.IsZero() {
 			te.DurationMs = time.Since(start).Milliseconds()
+			duration = &te.DurationMs
+		}
+		if !auditBlocked {
+			if fullOutput == "" {
+				fullOutput = out
+			}
+			rec := audit.Record{Event: "tool_result", Status: string(status), ExitCode: exitCode, DurationMs: duration}
+			if msg := logAudit(rec, fullOutput); msg != "" {
+				if !start.IsZero() {
+					te.Status = ToolError
+					msg = "tool ran but audit logging did not complete. Side effects may already have occurred: " + msg
+				} else {
+					msg = out + ". The audit result could not be recorded: " + msg
+				}
+				te.Result, te.Error = redact.Redact(msg), redact.Redact(msg)
+			}
 		}
 		s.emit(Event{Type: EventToolFinished, ToolDone: &te})
-		return llm.Message{Role: llm.RoleTool, ToolCallID: c.ID, Text: te.Result, IsError: status != ToolOK}
+		return llm.Message{Role: llm.RoleTool, ToolCallID: c.ID, Text: te.Result, IsError: te.Status != ToolOK}
 	}
 
 	s.emit(Event{Type: EventToolStarted, ToolStart: &ToolStartedPayload{ID: c.ID, Name: safeName, Input: safeInput}})
-	t, ok := s.cfg.Tools.Get(c.Name)
+	if msg := preflight(audit.Record{Event: "tool_requested"}); msg != "" {
+		return result(ToolDenied, msg, msg, time.Time{})
+	}
+	recordDecision := func(decision, source string) string {
+		return preflight(audit.Record{Event: "decision", Decision: decision, DecisionSource: source})
+	}
 	if !ok {
 		return result(ToolError, fmt.Sprintf("unknown tool %q", c.Name), fmt.Sprintf("unknown tool %q", c.Name), time.Time{})
 	}
@@ -1006,7 +1048,7 @@ func (s *local) runToolCall(ctx context.Context, c llm.ToolCall) llm.Message {
 
 	switch evalRes.Verdict {
 	case permission.Deny:
-		if msg := s.writeAudit(ctx, "decision", c.Name, string(c.Input), "deny", evalRes.Source, nil, nil, ""); msg != "" {
+		if msg := recordDecision("deny", evalRes.Source); msg != "" {
 			return result(ToolDenied, msg, msg, time.Time{})
 		}
 		return result(ToolDenied, "denied by permission policy", "denied by permission policy", time.Time{})
@@ -1024,7 +1066,7 @@ func (s *local) runToolCall(ctx context.Context, c llm.ToolCall) llm.Message {
 		}
 		switch resp.decision {
 		case DecisionDeny:
-			if msg := s.writeAudit(ctx, "decision", c.Name, string(c.Input), "deny", "user", nil, nil, ""); msg != "" {
+			if msg := recordDecision("deny", "user"); msg != "" {
 				return result(ToolDenied, msg, msg, time.Time{})
 			}
 			return result(ToolDenied, "the user denied this action", "the user denied this action", time.Time{})
@@ -1033,33 +1075,33 @@ func (s *local) runToolCall(ctx context.Context, c llm.ToolCall) llm.Message {
 			if len(fb) > 500 {
 				fb = fb[:500]
 			}
-			if msg := s.writeAudit(ctx, "decision", c.Name, string(c.Input), "deny", "user-feedback", nil, nil, ""); msg != "" {
+			if msg := recordDecision("deny", "user-feedback"); msg != "" {
 				return result(ToolDenied, msg, msg, time.Time{})
 			}
 			msg := "the user denied this action: " + fb
 			return result(ToolDenied, msg, msg, time.Time{})
 		case DecisionAllowSession:
+			if msg := recordDecision("allow", "session"); msg != "" {
+				return result(ToolDenied, msg, msg, time.Time{})
+			}
 			s.mu.Lock()
 			s.always[c.Name] = true
 			s.mu.Unlock()
-			if msg := s.writeAudit(ctx, "decision", c.Name, string(c.Input), "allow", "session", nil, nil, ""); msg != "" {
+		case DecisionAlwaysAllow:
+			if msg := recordDecision("allow", "user-saved"); msg != "" {
 				return result(ToolDenied, msg, msg, time.Time{})
 			}
-		case DecisionAlwaysAllow:
 			if s.cfg.PolicySet != nil {
 				ruleStr := generateNarrowRule(c.Name, string(c.Input), appReq)
 				_ = s.cfg.PolicySet.AddRule(policy.ScopeUser, policy.ActionAllow, ruleStr)
 			}
-			if msg := s.writeAudit(ctx, "decision", c.Name, string(c.Input), "allow", "user-saved", nil, nil, ""); msg != "" {
-				return result(ToolDenied, msg, msg, time.Time{})
-			}
 		default: // DecisionAllow
-			if msg := s.writeAudit(ctx, "decision", c.Name, string(c.Input), "allow", "user", nil, nil, ""); msg != "" {
+			if msg := recordDecision("allow", "user"); msg != "" {
 				return result(ToolDenied, msg, msg, time.Time{})
 			}
 		}
 	case permission.Allow:
-		if msg := s.writeAudit(ctx, "decision", c.Name, string(c.Input), "allow", evalRes.Source, nil, nil, ""); msg != "" {
+		if msg := recordDecision("allow", evalRes.Source); msg != "" {
 			return result(ToolDenied, msg, msg, time.Time{})
 		}
 	}
@@ -1094,6 +1136,9 @@ func (s *local) runToolCall(ctx context.Context, c llm.ToolCall) llm.Message {
 		}
 	}
 
+	if ctx.Err() != nil {
+		return result(ToolCancelled, "cancelled by user", "cancelled by user", time.Time{})
+	}
 	start := time.Now()
 	streamer := redact.NewStream(func(chunk string) {
 		s.emit(Event{
@@ -1107,27 +1152,20 @@ func (s *local) runToolCall(ctx context.Context, c llm.ToolCall) llm.Message {
 	streamCtx := tools.ContextWithStream(ctx, streamer.Write)
 	res, err := t.Run(streamCtx, json.RawMessage(c.Input))
 	streamer.Flush()
+	fullOutput = redact.Redact(res.Output)
 	if ctx.Err() != nil {
 		return result(ToolCancelled, "cancelled by user", "cancelled by user", start)
 	}
 	if err != nil {
 		return result(ToolError, err.Error(), err.Error(), start)
 	}
-	cleanOutput := redact.Redact(res.Output)
-	out := truncate(cleanOutput, maxToolOutput)
-
-	var exitCode *int
+	out := truncate(fullOutput, maxToolOutput)
 	if res.IsError {
 		ec := 1
 		exitCode = &ec
 	} else {
 		ec := 0
 		exitCode = &ec
-	}
-	durMs := time.Since(start).Milliseconds()
-
-	if msg := s.writeAudit(ctx, "tool_result", c.Name, string(c.Input), "", "", exitCode, &durMs, cleanOutput); msg != "" {
-		return result(ToolError, msg, msg, start)
 	}
 
 	if res.IsError {
@@ -1176,13 +1214,13 @@ func isMutatingTool(name string) bool {
 	return name == "bash" || name == "edit_file" || name == "write_file"
 }
 
-func (s *local) writeAudit(ctx context.Context, event, tool, input, decision, source string, exitCode *int, dur *int64, output string) string {
+func (s *local) writeToolAudit(ctx context.Context, rec audit.Record, output string) string {
 	if s.cfg.AuditLogger == nil {
 		return ""
 	}
-	err := s.cfg.AuditLogger.Log(ctx, s.id, event, tool, audit.SummarizeAction(tool, input), decision, source, exitCode, dur, output)
+	err := s.cfg.AuditLogger.LogRecord(ctx, rec, output)
 	if err != nil && errors.Is(err, audit.ErrRequired) {
-		return "audit log write failed and audit.required is true; this tool call was denied. " + err.Error()
+		return err.Error()
 	}
 	if w := s.cfg.AuditLogger.Warning(); w != "" {
 		s.mu.Lock()
