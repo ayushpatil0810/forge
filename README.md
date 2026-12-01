@@ -24,7 +24,7 @@ It gives developers an autonomous programming partner directly in the terminalâ€
 - **Interactive Terminal UI**: Bubble Tea TUI featuring live syntax rendering, colorized unified diff previews, real-time command streaming, and tool card toggling (`Ctrl+O`).
 - **Semantic Themes**: Built-in WCAG 2.1 compliant themes (`dark`, `light`, `catppuccin-mocha`, `tokyo-night`), auto background detection, and monochrome fallback (`NO_COLOR`, `TERM=dumb`).
 - **Scriptable Headless Mode**: Canonical `forge run "prompt"` with structured output (`--output text|json|stream-json`), turn limits, and standardized exit codes.
-- **Zero Runtime Dependencies**: Single static Go binary (`CGO_ENABLED=0`), under 20MB, with sub-100ms startup times.
+- **Single Executable**: Release builds use `CGO_ENABLED=0` and package one `forge` executable per target. Download size varies by archive.
 
 ---
 
@@ -91,18 +91,20 @@ For detailed component designs and execution flowcharts, see [docs/architecture.
 
 ### 1. Installation
 
-#### Pre-built Binaries
-Download the latest binary for your operating system from GitHub Releases:
-- Linux (`amd64`, `arm64`)
-- macOS (`amd64`, `arm64`)
-- Windows (`amd64`, `arm64`)
-
 #### Build from Source
+Use Go 1.27.4 to match the release toolchain.
+
 ```bash
 git clone https://github.com/ayushpatil0810/forge.git
 cd forge
-go build -o bin/forge ./cmd/forge
+go build ./cmd/forge
 ```
+
+This produces `forge` on Linux and macOS or `forge.exe` on Windows. Run `./forge --version` or `.\forge.exe --version` from the checkout. Add the executable to your `PATH` to run the examples below as `forge`.
+
+#### Release archives
+
+Until the first tagged release, build from source. Tagged releases will provide `forge_<version>_<os>_<arch>.tar.gz` for Linux and macOS and `.zip` archives for Windows, for `amd64` and `arm64`. Verify your archive against `checksums.txt` on the release page before extracting it.
 
 ### 2. First launch
 

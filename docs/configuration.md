@@ -14,6 +14,8 @@ Configuration values are resolved in the following priority order, from highest 
 | **2** | **Environment Variables** | `FORGE_*` environment variables | Session or system-level environment configuration. |
 | **3** | **Project Configuration** | `<workspace>/.forge/config.json` | Project-specific defaults committed or shared in a repository. |
 | **4** | **User Configuration** | `~/.forge/config.json` | Personal developer defaults across all workspaces. |
+
+Forge ignores `.forge/` in its own checkout. To share a project configuration or policy there, review the file and force-add just `.forge/config.json` or `.forge/policy.json`.
 | **5 (Lowest)** | **Built-in Defaults** | Hardcoded defaults | Sensible out-of-the-box defaults for quick start. |
 
 ---

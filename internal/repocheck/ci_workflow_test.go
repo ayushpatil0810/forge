@@ -3,44 +3,67 @@ package repocheck
 import (
 	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
 	"testing"
 )
 
-func TestCIPinsGolangciV2AndGoMatrix(t *testing.T) {
+func TestWorkflowsPinReleaseTooling(t *testing.T) {
 	root := repoRoot(t)
-	yml, err := os.ReadFile(filepath.Join(root, ".github", "workflows", "ci.yml"))
-	if err != nil {
-		t.Fatal(err)
+	read := func(parts ...string) string {
+		t.Helper()
+		data, err := os.ReadFile(filepath.Join(append([]string{root}, parts...)...))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return strings.ReplaceAll(string(data), "\r\n", "\n")
 	}
-	text := string(yml)
-	if !strings.Contains(text, "golangci/golangci-lint-action@v9") {
-		t.Fatal("CI is not using golangci-lint-action v9, which supports golangci-lint v2")
-	}
-	if !strings.Contains(text, "version: v2.15.0") && !strings.Contains(text, "version: v2.1") {
-		t.Fatal("CI golangci-lint pin is older than v2.15.0")
-	}
-	mod, err := os.ReadFile(filepath.Join(root, "go.mod"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	line := ""
-	for _, l := range strings.Split(string(mod), "\n") {
-		if strings.HasPrefix(l, "go ") {
-			line = strings.TrimPrefix(l, "go ")
-			break
+	ci := read(".github", "workflows", "ci.yml")
+	release := read(".github", "workflows", "release.yml")
+	pin := regexp.MustCompile(`^[\w./-]+@[a-f0-9]{40}$`)
+	for _, workflow := range []string{ci, release} {
+		for _, line := range strings.Split(workflow, "\n") {
+			if action, ok := strings.CutPrefix(strings.TrimSpace(line), "uses:"); ok {
+				ref, _, _ := strings.Cut(strings.TrimSpace(action), " #")
+				if !pin.MatchString(strings.TrimSpace(ref)) {
+					t.Errorf("action must use a full commit SHA: %s", line)
+				}
+			}
 		}
 	}
-	majorMinor := line
-	if i := strings.LastIndex(majorMinor, "."); i > 0 {
-		parts := strings.Split(majorMinor, ".")
-		if len(parts) >= 2 {
-			majorMinor = parts[0] + "." + parts[1]
+
+	const releaseGo = "go-version: '1.27.4'"
+	const releaser = "version: v2.20.2"
+	requireStepSettings(t, ci, "Set up release Go", releaseGo)
+	requireStepSettings(t, ci, "Check release configuration", releaser, "args: check")
+	requireStepSettings(t, ci, "Run govulncheck", "run: go run golang.org/x/vuln/cmd/govulncheck@v1.9.0 ./...")
+	requireStepSettings(t, ci, "Run golangci-lint", "version: v2.15.0")
+	requireStepSettings(t, release, "Set up Go", releaseGo)
+	requireStepSettings(t, release, "Run GoReleaser", releaser, "args: release --clean")
+
+	goDirective := regexp.MustCompile(`(?m)^go ([0-9]+\.[0-9]+)(?:\.[0-9]+)?$`).FindStringSubmatch(read("go.mod"))
+	if len(goDirective) != 2 || !strings.Contains(ci, "go-version: ['"+goDirective[1]+".x', 'stable']\n") {
+		t.Fatal("CI matrix should test the go.mod floor and stable Go")
+	}
+}
+
+func requireStepSettings(t *testing.T, workflow, name string, settings ...string) {
+	t.Helper()
+	for _, raw := range strings.Split(workflow, "\n      - name: ")[1:] {
+		step, body, _ := strings.Cut(raw, "\n")
+		if step != name {
+			continue
 		}
+		lines := strings.Split(body, "\n")
+		for _, setting := range settings {
+			if !slices.ContainsFunc(lines, func(line string) bool { return strings.TrimSpace(line) == setting }) {
+				t.Errorf("%s must set %q", name, setting)
+			}
+		}
+		return
 	}
-	if !strings.Contains(text, majorMinor+".x") || !strings.Contains(text, "stable") {
-		t.Fatalf("CI Go matrix should pin %s.x and stable", majorMinor)
-	}
+	t.Errorf("workflow step %q is missing", name)
 }
 
 func repoRoot(t *testing.T) string {
