@@ -34,7 +34,7 @@ func TestConfigAndAuthStatusHideCredentialValues(t *testing.T) {
 		if strings.Contains(output.String(), "tail314") || strings.Contains(output.String(), "l314") {
 			t.Fatalf("%s exposed credential characters", args[0])
 		}
-		if args[0] == "config" && (!json.Valid(output.Bytes()) || !strings.Contains(output.String(), "[REDACTED:api_key]")) {
+		if args[0] == "config" && (!json.Valid(output.Bytes()) || !strings.Contains(output.String(), "diagnostic [REDACTED:")) {
 			t.Fatal("config should print valid JSON with the credential redacted")
 		}
 		if args[0] == "auth" && !strings.Contains(output.String(), "****") {
@@ -43,7 +43,7 @@ func TestConfigAndAuthStatusHideCredentialValues(t *testing.T) {
 	}
 }
 
-func TestSlice8_AuthAndHeadlessExitCheck(t *testing.T) {
+func TestHeadlessCommandUsesStoredCredentialAndRedactsIt(t *testing.T) {
 	t.Cleanup(resetCLIFlags)
 	// 1. Isolate environment
 	tempDir := t.TempDir()
@@ -58,11 +58,10 @@ func TestSlice8_AuthAndHeadlessExitCheck(t *testing.T) {
 
 	// 2. Setup mock server that requires the specific API key
 	expectedKey := "sk-live-test-key-5432"
-	var receivedAuthHeader string
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		receivedAuthHeader = r.Header.Get("Authorization")
-		if receivedAuthHeader != "Bearer "+expectedKey {
+		if r.Header.Get("Authorization") != "Bearer "+expectedKey {
+			t.Error("headless command did not send the stored credential in the authorization header")
 			w.WriteHeader(http.StatusUnauthorized)
 			_, _ = w.Write([]byte(`{"error":"invalid_key"}`))
 			return
@@ -97,49 +96,42 @@ func TestSlice8_AuthAndHeadlessExitCheck(t *testing.T) {
 		t.Fatalf("expected store to keychain, got %v", source)
 	}
 
-	// 4. Test auth status
-	resolved := mgr.Resolve("openai")
-	if resolved.Key != expectedKey {
-		t.Fatalf("expected resolved key %q, got %q", expectedKey, resolved.Key)
-	}
-	masked := credentials.MaskKey(resolved.Key)
-	if masked != "****" {
-		t.Fatal("auth status key marker must contain no key characters")
-	}
-
-	// 5. Run headless prompt against the mock server using credentials resolved from storage
 	wsDir := filepath.Join(tempDir, "workspace")
-	_ = os.MkdirAll(wsDir, 0755)
-
-	rootFlag = wsDir
-	providerFlag = "openai"
-	baseURLFlag = srv.URL
-	modelFlag = "gpt-4o"
+	if err := os.MkdirAll(wsDir, 0755); err != nil {
+		t.Fatal(err)
+	}
 
 	// Capture stdout
 	oldStdout := os.Stdout
-	rPipe, wPipe, _ := os.Pipe()
+	rPipe, wPipe, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = rPipe.Close() }()
 	os.Stdout = wPipe
+	defer func() { os.Stdout = oldStdout }()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
 	prefix := strings.Repeat("a", 51) + " "
-	runErr := runHeadless(ctx, prefix+expectedKey, "text", "", 2)
+	cmd := newRootCmd()
+	cmd.SetArgs([]string{"run", "--root", wsDir, "--provider", "openai", "--base-url", srv.URL, "--model", "gpt-4o", "--output", "text", "--max-turns", "2", prefix + expectedKey})
+	runErr := cmd.ExecuteContext(ctx)
 
-	_ = wPipe.Close()
+	if err := wPipe.Close(); err != nil {
+		t.Fatal(err)
+	}
 	os.Stdout = oldStdout
 
 	var buf bytes.Buffer
-	_, _ = buf.ReadFrom(rPipe)
+	if _, err := buf.ReadFrom(rPipe); err != nil {
+		t.Fatal(err)
+	}
 	outputStr := buf.String()
 
 	if runErr != nil {
-		t.Fatalf("runHeadless failed: %v", runErr)
-	}
-
-	if receivedAuthHeader != "Bearer "+expectedKey {
-		t.Fatalf("server received auth header %q, expected 'Bearer %s'", receivedAuthHeader, expectedKey)
+		t.Fatalf("forge run failed: %v", runErr)
 	}
 
 	const safeResponse = "Authenticated prompt succeeded! [REDACTED:secret]"

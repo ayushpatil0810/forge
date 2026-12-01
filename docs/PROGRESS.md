@@ -217,7 +217,7 @@ _Goal: secure credential management, local model detection, first-run wizard, an
 - [x] TUI commands: `/settings`, `/models`, `/model <id>`, `/provider`, `/auth`. Known model IDs still get a context-window check (`L-7`)
 - [x] Complete documentation: `docs/providers.md`, `docs/local-models.md`, `README.md`, `docs/configuration.md`, `docs/COVERAGE.md`
 
-**Exit check:** `internal/tui/auth_teatest_test.go:TestSlice8_RealAuthTeatestExitCheck` passes under `-race`, testing local profile setup, hosted profile with fake key masked and asserted absent everywhere (view, golden snapshot, error strings, `forge config`, `forge auth status`, disk files), env override, and logout; awaiting user live run.
+**Exit check:** The TUI setup test starts with a mock and verifies that the wizard installs the adapter that sends the selected model ID and streams a loopback response. It checks the credential header, keyring, terminal output, and saved configuration. `TestConfigAndAuthStatusHideCredentialValues` verifies redaction through the CLI commands. Live provider verification is still pending.
 
 ### Slice 9: SQLite session persistence and resume `DOING (awaiting live run)`
 

@@ -206,145 +206,72 @@ func TestSessionsCmd_ListShowDeletePrune(t *testing.T) {
 	}
 }
 
-func TestUndo_UncompactsCompactions(t *testing.T) {
-	resetCLIFlags()
-	t.Cleanup(resetCLIFlags)
+func TestCheckpointCommandsRestoreFilesAndDiscardNewerCompactions(t *testing.T) {
+	for _, command := range []string{"undo", "checkpoints restore"} {
+		t.Run(command, func(t *testing.T) {
+			resetCLIFlags()
+			t.Cleanup(resetCLIFlags)
+			ws := t.TempDir()
+			dbPath := filepath.Join(t.TempDir(), "sessions.db")
+			t.Setenv("FORGE_SESSIONS_PATH", dbPath)
+			store, err := session.NewStore(dbPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = store.Close() }()
 
-	ws := t.TempDir()
-	store, err := session.NewStore("")
-	if err != nil {
-		t.Fatalf("NewStore failed: %v", err)
-	}
-	defer func() { _ = store.Close() }()
+			ctx := t.Context()
+			const sessID = "checkpoint-fixture"
+			if err := store.CreateSession(ctx, session.SessionRecord{
+				ID: sessID, Workspace: session.CanonicalWorkspace(ws), Provider: "mock", Model: "mock-model",
+			}); err != nil {
+				t.Fatal(err)
+			}
+			mgr, err := checkpoint.New(ws)
+			if err != nil {
+				t.Fatal(err)
+			}
+			file := filepath.Join(ws, "tracked.txt")
+			for _, content := range []string{"original", "changed"} {
+				if err := os.WriteFile(file, []byte(content), 0600); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := mgr.Create(ctx, content); err != nil {
+					t.Fatal(err)
+				}
+			}
+			checkpoints, err := mgr.List(ctx, 2)
+			if err != nil || len(checkpoints) != 2 {
+				t.Fatalf("expected two distinct checkpoints, got %+v, %v", checkpoints, err)
+			}
+			target := checkpoints[1]
+			for i, row := range []struct {
+				id string
+				at time.Time
+			}{{"before", target.Timestamp.Add(-time.Second)}, {"after", target.Timestamp.Add(time.Second)}} {
+				if err := store.SaveCompaction(ctx, session.CompactionRecord{
+					ID: row.id, SessionID: sessID, Tier: i + 1, Summary: row.id,
+					FirstMessageID: "m1", LastMessageID: "m2", CreatedAt: row.at.UTC(),
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
 
-	ctx := context.Background()
-	sessID := "s_undo_compact_test"
-	_ = store.CreateSession(ctx, session.SessionRecord{
-		ID:        sessID,
-		Workspace: session.CanonicalWorkspace(ws),
-		Provider:  "mock",
-		Model:     "mock-model",
-		Title:     "Undo compact test",
-		CreatedAt: time.Now(),
-		UpdatedAt: time.Now(),
-	})
-
-	chkMgr, err := checkpoint.New(ws)
-	if err != nil {
-		t.Fatalf("checkpoint.New failed: %v", err)
-	}
-	_, err = chkMgr.Create(ctx, "Checkpoint 1")
-	if err != nil {
-		t.Fatalf("Create cp1 failed: %v", err)
-	}
-
-	time.Sleep(10 * time.Millisecond)
-
-	compTime := time.Now()
-	_ = store.SaveCompaction(ctx, session.CompactionRecord{
-		ID:             "cmp_after_cp1",
-		SessionID:      sessID,
-		Tier:           2,
-		Summary:        "Compaction created after cp1",
-		FirstMessageID: "m1",
-		LastMessageID:  "m2",
-		CreatedAt:      compTime,
-	})
-
-	time.Sleep(10 * time.Millisecond)
-
-	_, err = chkMgr.Create(ctx, "Checkpoint 2")
-	if err != nil {
-		t.Fatalf("Create cp2 failed: %v", err)
-	}
-
-	compactionsBefore, _ := store.GetCompactions(ctx, sessID)
-	if len(compactionsBefore) != 1 {
-		t.Fatalf("expected 1 compaction before undo, got %d", len(compactionsBefore))
-	}
-
-	undoCmd := newUndoCmd()
-	rootFlag = ws
-	var out bytes.Buffer
-	undoCmd.SetOut(&out)
-	if err := undoCmd.ExecuteContext(ctx); err != nil {
-		t.Fatalf("undoCmd.ExecuteContext failed: %v", err)
-	}
-
-	compactionsAfter, _ := store.GetCompactions(ctx, sessID)
-	if len(compactionsAfter) != 0 {
-		t.Fatalf("expected 0 compactions after undo reverting before compaction, got %d: %+v", len(compactionsAfter), compactionsAfter)
-	}
-}
-
-func TestCheckpointsRestore_UncompactsCompactions(t *testing.T) {
-	resetCLIFlags()
-	t.Cleanup(resetCLIFlags)
-
-	ws := t.TempDir()
-	store, err := session.NewStore("")
-	if err != nil {
-		t.Fatalf("NewStore failed: %v", err)
-	}
-	defer func() { _ = store.Close() }()
-
-	ctx := context.Background()
-	sessID := "s_restore_compact_test"
-	_ = store.CreateSession(ctx, session.SessionRecord{
-		ID:        sessID,
-		Workspace: session.CanonicalWorkspace(ws),
-		Provider:  "mock",
-		Model:     "mock-model",
-		Title:     "Restore compact test",
-		CreatedAt: time.Now(),
-		UpdatedAt: time.Now(),
-	})
-
-	chkMgr, err := checkpoint.New(ws)
-	if err != nil {
-		t.Fatalf("checkpoint.New failed: %v", err)
-	}
-	cp1, err := chkMgr.Create(ctx, "Checkpoint 1")
-	if err != nil {
-		t.Fatalf("Create cp1 failed: %v", err)
-	}
-
-	time.Sleep(10 * time.Millisecond)
-
-	compTime := time.Now().UTC()
-	_ = store.SaveCompaction(ctx, session.CompactionRecord{
-		ID:             "cmp_after_cp1",
-		SessionID:      sessID,
-		Tier:           2,
-		Summary:        "Compaction created after cp1",
-		FirstMessageID: "m1",
-		LastMessageID:  "m2",
-		CreatedAt:      compTime,
-	})
-
-	time.Sleep(10 * time.Millisecond)
-
-	_, err = chkMgr.Create(ctx, "Checkpoint 2")
-	if err != nil {
-		t.Fatalf("Create cp2 failed: %v", err)
-	}
-
-	compactionsBefore, _ := store.GetCompactions(ctx, sessID)
-	if len(compactionsBefore) != 1 {
-		t.Fatalf("expected 1 compaction before restore, got %d", len(compactionsBefore))
-	}
-
-	rootCmd := newRootCmd()
-	rootFlag = ws
-	var out bytes.Buffer
-	rootCmd.SetOut(&out)
-	rootCmd.SetArgs([]string{"checkpoints", "restore", cp1.ID, "--root", ws})
-	if err := rootCmd.ExecuteContext(ctx); err != nil {
-		t.Fatalf("checkpoints restore command failed: %v", err)
-	}
-
-	compactionsAfter, _ := store.GetCompactions(ctx, sessID)
-	if len(compactionsAfter) != 0 {
-		t.Fatalf("expected 0 compactions after restore reverting before compaction, got %d: %+v", len(compactionsAfter), compactionsAfter)
+			cmd := newRootCmd()
+			args := strings.Fields(command)
+			if command == "checkpoints restore" {
+				args = append(args, target.ID)
+			}
+			cmd.SetArgs(append(args, "--root", ws))
+			if err := cmd.ExecuteContext(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if got, err := os.ReadFile(file); err != nil || string(got) != "original" {
+				t.Fatalf("restored file = %q, %v", got, err)
+			}
+			if got, err := store.GetCompactions(ctx, sessID); err != nil || len(got) != 1 || got[0].ID != "before" {
+				t.Fatalf("remaining compactions = %+v, %v", got, err)
+			}
+		})
 	}
 }
