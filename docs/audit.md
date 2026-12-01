@@ -47,13 +47,15 @@ Each line in the `.jsonl` audit file represents an audit record:
 | `seq` | `integer` | 1-based monotonically increasing sequence number per session. |
 | `event` | `string` | Event type: `tool_requested`, `decision`, or `tool_result`. |
 | `tool` | `string` | Name of the tool invoked (`bash`, `edit_file`, `write_file`, `read_file`). |
+| `tool_call_id` | `string` | Correlates a tool request, its permission decision when present, and its result. |
 | `action_summary` | `string` | Redacted command or file modification summary. |
 | `decision` | `string` | Decision verdict: `allow` or `deny`. |
 | `decision_source` | `string` | Source of decision: `rule:<text>`, `floor`, `mode`, `user`, `user-feedback`, `session`, or `headless-auto-deny`. |
-| `exit_code` | `integer` | Process exit status code (0 for success). |
+| `status` | `string` | Tool result (`ok`, `error`, `denied`, or `cancelled`). |
+| `exit_code` | `integer` | `0` when the tool returns success and `1` when it reports a failure. Omitted when it cannot report an outcome, including Go errors and cancellations. |
 | `duration_ms` | `integer` | Execution duration in milliseconds. |
-| `output_size` | `integer` | Number of bytes generated in tool stdout/stderr. |
-| `output_sha256` | `string` | Hexadecimal SHA-256 digest of tool output. |
+| `output_size` | `integer` | Number of bytes in the redacted tool output or result diagnostic. |
+| `output_sha256` | `string` | SHA-256 digest of that redacted output or diagnostic. |
 | `prev_sha256` | `string` | SHA-256 digest of previous record for the same session. |
 | `record_sha256` | `string` | SHA-256 digest of this canonical record payload. |
 
@@ -109,7 +111,7 @@ The per-session cryptographic hash chains seamlessly continue across rotated fil
 
 ### Failure Modes (`audit.required`)
 - **Default (`audit.required: false`)**: If the audit file cannot be written (e.g. disk full or read-only filesystem), Forge emits a visible warning to `stderr` and continues execution (fail-open).
-- **Compliant (`audit.required: true`)**: If audit writing fails, tool execution is blocked and denied immediately (fail-closed).
+- **Required (`audit.required: true`)**: If the request or permission decision cannot be recorded, Forge blocks the tool before it runs. If logging fails after execution, Forge reports an audit error and warns that side effects may already have occurred. Audit logging cannot roll back those effects.
 
 ---
 

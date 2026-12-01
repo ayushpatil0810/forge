@@ -19,6 +19,8 @@ type Record struct {
 	ActionSummary  string `json:"action_summary"` // redacted command, or edit summary (path, hashes, line counts); never raw contents or diffs
 	Decision       string `json:"decision,omitempty"`
 	DecisionSource string `json:"decision_source,omitempty"`
+	ToolCallID     string `json:"tool_call_id,omitempty"`
+	Status         string `json:"status,omitempty"`
 	ExitCode       *int   `json:"exit_code,omitempty"`
 	DurationMs     *int64 `json:"duration_ms,omitempty"`
 	OutputSize     *int   `json:"output_size,omitempty"`
