@@ -279,3 +279,19 @@ go test -v ./internal/tui -run "TestTUI_CompactionEventsAndFooter|TestTUI_Comman
 - 50-turn conversation crosses Tier 1 and Tier 2 compactions cleanly, preserves last 6 turns verbatim, and maintains uncompacted SQLite transcript.
 - Compacted model view passes strict Anthropic, OpenAI, and Gemini message format validators without orphan tool results.
 
+## 8. Release snapshot
+
+From a clean clone with Go 1.27.4 and GoReleaser v2.20.2, run:
+
+```bash
+go version
+go test ./internal/repocheck
+go run golang.org/x/vuln/cmd/govulncheck@v1.9.0 ./...
+goreleaser check
+goreleaser release --snapshot --clean --skip=publish
+```
+
+Verify the six archives in `dist/` against `checksums.txt`. Expect Linux and macOS tarballs and Windows ZIP files for `amd64` and `arm64`. Inspect each archive for the executable and bundled documentation, then run `forge --version` from an extracted archive on its matching system.
+
+Complete the live provider and fresh-machine checks, confirm the project license, and approve the release tag separately.
+
