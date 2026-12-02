@@ -4,14 +4,20 @@ Forge supports customizable semantic color themes for its interactive terminal i
 
 ## Available Built-In Themes
 
-- `dark`: Default modern dark theme with Catppuccin-inspired palette.
-- `light`: High-contrast, clean light theme for bright environments.
+- `forge-dark`: Forge Dark, the default for new and unset configurations.
+- `forge-light`: Forge Light.
+- `dark`: The original Catppuccin-inspired dark palette.
+- `light`: The original light palette.
 - `catppuccin-mocha`: Authentic Catppuccin Mocha theme.
 - `tokyo-night`: Celebrated Tokyo Night colorway.
-- `auto`: Automatically selects dark or light based on terminal background color.
+- `auto`: Selects Forge Dark or Forge Light based on the terminal background.
 - `monochrome`: Strips ANSI color codes for accessibility or dumb terminals (`NO_COLOR`).
 
 ## Selecting a Theme
+
+Theme precedence from highest to lowest is CLI, environment, project config, user config, and the built-in default. Existing explicit theme names keep their palettes. Select `dark` or `light` to return to an original palette.
+
+Forge uses the terminal's detected color profile. `NO_COLOR` and `TERM=dumb` select monochrome. Terminal emulators control font selection. JetBrains Mono is the recommended terminal font.
 
 Via CLI flag:
 ```bash
@@ -48,4 +54,7 @@ All themes define semantic tokens in a JSON format:
 | `success` | Passed checks, approved actions, and completions |
 | `warning` | Cautions, dangerous command warnings, and rate limit notices |
 | `border` | Card and modal borders |
+| `surface`, `raised` | Optional Forge surfaces for code, output and selected rows |
+| `checkpoint` | Optional checkpoint and syntax keyword color |
+| `diff_added_bg`, `diff_removed_bg` | Optional backgrounds for unified diff lines |
 | `glamour_style` | Markdown renderer style (`dark` or `light`) |

@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/ayushpatil0810/forge/internal/agent"
+	"github.com/charmbracelet/x/ansi"
 )
 
 // RenderApprovalCard renders an interactive approval prompt card for human review.
@@ -13,15 +14,23 @@ func RenderApprovalCard(app *agent.ApprovalRequestedPayload, mode string, showDi
 		return ""
 	}
 
-	boxWidth := width - 4
-	if boxWidth < 40 {
-		boxWidth = 40
-	}
+	box := fitPanel(styles.PermissionBox.Padding(0, 1), max(1, width))
+	contentWidth := max(1, width-box.GetHorizontalFrameSize())
 
 	var sb strings.Builder
-	title := styles.ToolCardError.Bold(true).Render("[!] Approval Required")
-	sb.WriteString(title)
-	sb.WriteString("\n")
+	sb.WriteString(styles.Warning.Render("[!] Approval Required") + "\n")
+	if app.ID != "" {
+		fmt.Fprintf(&sb, "Request: %s\n", app.ID)
+	}
+	if app.IsDangerous {
+		sb.WriteString(styles.Warning.Render("Dangerous command") + "\n")
+	}
+	if app.IsProtected {
+		sb.WriteString(styles.Warning.Render("Protected path") + "\n")
+	}
+	if app.Path != "" {
+		fmt.Fprintf(&sb, "Path: %s\n", app.Path)
+	}
 
 	if app.Command != "" {
 		fmt.Fprintf(&sb, "%s: %s\n", styles.AssistantText.Bold(true).Render(app.Tool), styles.ToolCardOutput.Render("$ "+app.Command))
@@ -43,7 +52,7 @@ func RenderApprovalCard(app *agent.ApprovalRequestedPayload, mode string, showDi
 	if app.Diff != "" {
 		if showDiff {
 			sb.WriteString("\n")
-			diffBox := renderColorizedDiff(app.Diff, boxWidth-4, styles)
+			diffBox := renderColorizedDiff(app.Diff, contentWidth, styles)
 			sb.WriteString(diffBox)
 			sb.WriteString("\n")
 		} else {
@@ -59,6 +68,7 @@ func RenderApprovalCard(app *agent.ApprovalRequestedPayload, mode string, showDi
 	}
 	actionItems = append(actionItems, styles.ToolCardError.Bold(true).Render("[n] Reject"))
 	actionItems = append(actionItems, styles.ToolCardError.Render("[f] Feedback"))
+	actionItems = append(actionItems, styles.SystemInfo.Render("[Esc] Cancel"))
 	if app.Diff != "" {
 		actionItems = append(actionItems, styles.SystemInfo.Render("[e] Diff"))
 	}
@@ -66,42 +76,30 @@ func RenderApprovalCard(app *agent.ApprovalRequestedPayload, mode string, showDi
 
 	sb.WriteString("\n" + strings.Join(actionItems, "  "))
 
-	boxStyle := styles.BorderBox.
-		Padding(0, 1).
-		Width(boxWidth)
-
-	return boxStyle.Render(sb.String())
+	return box.Render(sb.String())
 }
 
 // RenderAlwaysAllowPreviewCard renders the preview card for saving a rule to user policy.
 func RenderAlwaysAllowPreviewCard(rule string, width int, styles Styles) string {
-	boxWidth := width - 4
-	if boxWidth < 40 {
-		boxWidth = 40
-	}
 	var sb strings.Builder
 	sb.WriteString(styles.ToolCardSuccess.Bold(true).Render("[A] Save Rule to User Policy?\n\n"))
 	fmt.Fprintf(&sb, "Rule to persist: %s\n\n", styles.AssistantText.Bold(true).Render(rule))
 	sb.WriteString(styles.SystemInfo.Render("This rule will be saved to your user policy (~/.forge/policy.json)\nand will automatically allow matching actions in future sessions.\n\n"))
 	sb.WriteString(styles.ToolCardSuccess.Bold(true).Render("[y] Confirm and Save") + "  " + styles.ToolCardError.Render("[n/Esc] Cancel"))
 
-	boxStyle := styles.BorderBox.Padding(0, 1).Width(boxWidth)
+	boxStyle := fitPanel(styles.PermissionBox.Padding(0, 1), width)
 	return boxStyle.Render(sb.String())
 }
 
 // RenderFeedbackCard renders the prompt card for entering rejection feedback.
 func RenderFeedbackCard(currentText string, width int, styles Styles) string {
-	boxWidth := width - 4
-	if boxWidth < 40 {
-		boxWidth = 40
-	}
 	var sb strings.Builder
 	sb.WriteString(styles.ToolCardError.Bold(true).Render("[f] Deny With Feedback\n\n"))
 	sb.WriteString("Feedback to send to model (max 500 chars):\n")
 	fmt.Fprintf(&sb, "> %s\n\n", currentText)
 	sb.WriteString(styles.ToolCardSuccess.Bold(true).Render("[Enter] Submit Denial") + "  " + styles.ToolCardError.Render("[Esc] Cancel"))
 
-	boxStyle := styles.BorderBox.Padding(0, 1).Width(boxWidth)
+	boxStyle := fitPanel(styles.PermissionBox.Padding(0, 1), width)
 	return boxStyle.Render(sb.String())
 }
 
@@ -109,17 +107,14 @@ func renderColorizedDiff(diffText string, maxWidth int, styles Styles) string {
 	lines := strings.Split(diffText, "\n")
 	var b strings.Builder
 
-	addStyle := styles.ToolCardSuccess
-	delStyle := styles.ToolCardError
+	addStyle := styles.DiffAdded
+	delStyle := styles.DiffRemoved
 	hunkStyle := styles.UserPrompt
 	dimStyle := styles.SystemInfo
 
-	maxLines := 25
-	for i := 0; i < len(lines) && i < maxLines; i++ {
-		line := lines[i]
-		if maxWidth > 10 && len(line) > maxWidth {
-			line = line[:maxWidth-3] + "..."
-		}
+	// shortcut: preview shows the first 25 diff lines, add a paged viewer when larger diffs need review.
+	for _, line := range lines[:min(25, len(lines))] {
+		line = ansi.Hardwrap(line, maxWidth, true)
 
 		if strings.HasPrefix(line, "+") {
 			b.WriteString(addStyle.Render(line))
@@ -133,8 +128,8 @@ func renderColorizedDiff(diffText string, maxWidth int, styles Styles) string {
 		b.WriteString("\n")
 	}
 
-	if len(lines) > maxLines {
-		b.WriteString(dimStyle.Render(fmt.Sprintf("... [%d more diff lines]", len(lines)-maxLines)))
+	if len(lines) > 25 {
+		b.WriteString(dimStyle.Render(fmt.Sprintf("... [%d more diff lines]", len(lines)-25)))
 	}
 
 	return strings.TrimRight(b.String(), "\n")

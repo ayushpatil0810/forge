@@ -32,10 +32,7 @@ func NewToolCard(id, name, input string) *ToolCard {
 func summarizeToolInput(name, rawInput string) string {
 	var inputMap map[string]any
 	if err := json.Unmarshal([]byte(rawInput), &inputMap); err != nil {
-		if len(rawInput) > 40 {
-			return rawInput[:40] + "..."
-		}
-		return rawInput
+		return truncateVisual(rawInput, 43)
 	}
 
 	switch name {
@@ -77,10 +74,7 @@ func summarizeToolInput(name, rawInput string) string {
 		return fmt.Sprintf("Search %q", q)
 	}
 
-	if len(rawInput) > 50 {
-		return rawInput[:50] + "..."
-	}
-	return rawInput
+	return truncateVisual(rawInput, 53)
 }
 
 func (tc *ToolCard) Render(width int, expanded bool, styles Styles) string {
@@ -145,6 +139,10 @@ func (tc *ToolCard) Render(width int, expanded bool, styles Styles) string {
 	var content strings.Builder
 	content.WriteString(header)
 	content.WriteString("\n")
+	if expanded && tc.ID != "" {
+		content.WriteString(styles.SystemInfo.Render("  Call: " + tc.ID))
+		content.WriteString("\n")
+	}
 
 	out := strings.TrimSpace(tc.Output)
 	if out == "" {

@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>Documentation | Forge</title>
+<meta name="description" content="Forge is a fast, robust, terminal-first AI coding agent engineered in Go.">
+<meta property="og:title" content="Forge">
+<meta property="og:description" content="Forge is a fast, robust, terminal-first AI coding agent engineered in Go."><!-- Set an absolute og:image URL after selecting the deployment domain. -->
+<link rel="icon" href="assets/forge-icon.svg" type="image/svg+xml">
+<link rel="alternate icon" href="assets/favicon.ico">
+<link rel="apple-touch-icon" href="assets/apple-touch-icon.png">
+<link rel="stylesheet" href="assets/tokens.css">
+<link rel="stylesheet" href="assets/typography.css">
+<link rel="stylesheet" href="style.css">
+<script src="theme.js">
+</script>
+</head>
+<body><a class="skip" href="#main">Skip to content</a>
+<header class="shell nav"><a href="index.html" aria-label="Forge home"><img class="logo logo-dark" src="assets/primary-dark.svg" alt="" width="124" height="44"><img class="logo logo-light" src="assets/primary-light.svg" alt="" width="124" height="44"></a>
+<nav aria-label="Main navigation"><a href="index.html#features">Features</a><a href="docs.html" aria-current="page">Docs</a><a href="https://github.com/ayushpatil0810/forge">GitHub</a><select id="theme" aria-label="Color theme"><option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option></select>
+</nav>
+</header>
+<main id="main" tabindex="-1" class="shell docs">
+<aside class="sidebar">
+<nav aria-label="Documentation sections"><a href="#quickstart">Quickstart</a><a href="#providers">Providers</a><a href="#commands">Commands</a><a href="#permissions">Permissions</a><a href="#checkpoints">Checkpoints</a><a href="#themes">Themes</a><a href="#headless">Headless mode</a>
+</nav>
+</aside>
+<article class="doc-body">
+<h1>Documentation</h1>
+<p class="lead">Install, configure and use Forge.</p>
+<section id="quickstart">
+<h2>Quickstart</h2>
+<p>Download the archive for your OS and architecture from <a href="https://github.com/ayushpatil0810/forge/releases/latest">GitHub Releases</a>. Compare the SHA-256 digest with <code>checksums.txt</code>. To build from source, use Go 1.27.4.</p>
+<pre>git clone https://github.com/ayushpatil0810/forge.git
+cd forge
+go build ./cmd/forge</pre>
+<p>Run <code>./forge</code> on Linux or macOS or <code>.\forge.exe</code> on Windows. First launch asks for your provider, a key for hosted providers, and the exact model ID.</p>
+<p>With Git 2.32 or newer on your PATH, try the offline demo. Forge uses scripted responses and test results in this mode.</p>
+<pre>forge --demo</pre>
+</section>
+<section id="providers">
+<h2>Providers</h2>
+<p>Verification recorded in the <a href="https://github.com/ayushpatil0810/forge#provider-support-matrix">Forge provider matrix</a>.</p>
+<div class="table-wrap">
+<table>
+<thead>
+<tr><th>Provider</th><th>Status</th>
+</tr>
+</thead>
+<tbody>
+<tr><td>OpenAI</td><td>Verified live</td>
+</tr>
+<tr><td>Anthropic</td><td>Contract-tested; live verification pending</td>
+</tr>
+<tr><td>Google Gemini</td><td>Gemini 2.5 Flash passed a live chat smoke test. Tool calls are contract-tested.</td>
+</tr>
+<tr><td>Ollama</td><td>Local; contract-tested</td>
+</tr>
+<tr><td>LM Studio</td><td>Local chat passed against llama.cpp through the adapter. The LM Studio app check is pending.</td>
+</tr>
+<tr><td>Mock Replayer</td><td>Verified in CI</td>
+</tr>
+</tbody>
+</table>
+</div>
+</section>
+<section id="commands">
+<h2>Commands</h2>
+<dl><dt><code>/settings</code></dt><dd>Provider setup</dd><dt><code>/models</code></dt><dd>Saved models</dd><dt><code>/model &lt;id&gt;</code></dt><dd>Switch model</dd><dt><code>/resume</code></dt><dd>Session picker</dd><dt><code>/checkpoints</code></dt><dd>List checkpoints</dd><dt><code>/undo</code></dt><dd>Restore files to an earlier checkpoint</dd><dt><code>/restore &lt;id&gt;</code></dt><dd>Restore files to a specific checkpoint.</dd><dt><code>/budget</code></dt><dd>Show or set the run budget.</dd><dt><code>/cost</code></dt><dd>Token and cost breakdown</dd><dt><code>/compact</code></dt><dd>Compact context</dd>
+</dl>
+</section>
+<section id="permissions">
+<h2>Permissions</h2>
+<p>Permission policies: <code>ask</code>, <code>accept-edits</code>, <code>plan</code> and <code>yolo</code>.</p>
+<aside class="warning"><strong>Warning:</strong> YOLO is startup-only via <code>--yolo</code>. Dangerous commands still require a decision in the interactive TUI.</aside>
+<p>Credentials are stored in the OS keychain for hosted providers. Project configuration must not contain API keys.</p>
+</section>
+<section id="checkpoints">
+<h2>Checkpoints</h2>
+<p>Shadow Git checkpoints enable rollback without modifying user commit history.</p>
+<pre>forge checkpoints list
+forge undo
+forge checkpoints restore &lt;id&gt;</pre>
+</section>
+<section id="themes">
+<h2>Themes</h2>
+<p>Select <code>forge-dark</code>, <code>forge-light</code>, <code>auto</code> or <code>monochrome</code> with <code>--theme</code>. Existing <code>dark</code>, <code>light</code>, <code>catppuccin-mocha</code> and <code>tokyo-night</code> preferences still work.</p>
+</section>
+<section id="headless">
+<h2>Headless mode</h2>
+<pre>forge run "Analyze code quality" --output json --permission-mode plan --max-turns 10</pre>
+<p>Headless mode uses saved or explicitly supplied provider configuration and credentials.</p>
+</section>
+<p>For the complete technical documentation, see the <a href="https://github.com/ayushpatil0810/forge">project repository</a>.</p>
+</article>
+</main>
+<footer class="shell footer"><span>Forge</span><a href="docs.html">Documentation</a><a href="https://github.com/ayushpatil0810/forge">GitHub</a>
+</footer>
+<script src="site.js" defer>
+</script>
+</body>
+</html>

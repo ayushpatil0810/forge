@@ -103,7 +103,7 @@ func TestLayeredConfigPrecedence(t *testing.T) {
 		t.Fatal(err)
 	}
 	projectConfigFile := filepath.Join(projectForgeDir, "config.json")
-	projectJSON := `{"model": "project-model", "max_turns": 20}`
+	projectJSON := `{"model": "project-model", "max_turns": 20, "theme": "dark"}`
 	if err := os.WriteFile(projectConfigFile, []byte(projectJSON), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -130,7 +130,7 @@ func TestLayeredConfigPrecedence(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.Provider != "openai" || cfg.Model != "project-model" || cfg.MaxTurns != 20 || cfg.Theme != "light" {
+	if cfg.Provider != "openai" || cfg.Model != "project-model" || cfg.MaxTurns != 20 || cfg.Theme != "dark" {
 		t.Fatalf("project config merge failed: %+v", cfg)
 	}
 
@@ -138,6 +138,7 @@ func TestLayeredConfigPrecedence(t *testing.T) {
 	t.Setenv("FORGE_PROVIDER", "gemini")
 	t.Setenv("FORGE_MODEL", "env-model")
 	t.Setenv("FORGE_MAX_TURNS", "30")
+	t.Setenv("FORGE_THEME", "forge-light")
 	cfg, err = Load(LoadOptions{
 		UserConfigFile:    userConfigFile,
 		ProjectConfigFile: projectConfigFile,
@@ -146,7 +147,7 @@ func TestLayeredConfigPrecedence(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.Provider != "gemini" || cfg.Model != "env-model" || cfg.MaxTurns != 30 {
+	if cfg.Provider != "gemini" || cfg.Model != "env-model" || cfg.MaxTurns != 30 || cfg.Theme != "forge-light" {
 		t.Fatalf("env override failed: %+v", cfg)
 	}
 
@@ -158,11 +159,12 @@ func TestLayeredConfigPrecedence(t *testing.T) {
 		Provider:          "anthropic",
 		Model:             "flag-model",
 		MaxTurns:          50,
+		Theme:             "tokyo-night",
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.Provider != "anthropic" || cfg.Model != "flag-model" || cfg.MaxTurns != 50 {
+	if cfg.Provider != "anthropic" || cfg.Model != "flag-model" || cfg.MaxTurns != 50 || cfg.Theme != "tokyo-night" {
 		t.Fatalf("flag override failed: %+v", cfg)
 	}
 }

@@ -35,7 +35,7 @@ func isUpdateGolden() bool {
 
 func compareOrUpdateGolden(t *testing.T, goldenPath string, actual string) {
 	t.Helper()
-	actualNorm := strings.ReplaceAll(actual, "\r\n", "\n")
+	actualNorm := normalizeGolden(actual)
 	if isUpdateGolden() {
 		if err := os.MkdirAll(filepath.Dir(goldenPath), 0o755); err != nil {
 			t.Fatalf("failed to create golden directory: %v", err)
@@ -60,31 +60,35 @@ func compareOrUpdateGolden(t *testing.T, goldenPath string, actual string) {
 		t.Fatalf("failed to read golden file %s: %v", goldenPath, err)
 	}
 
-	expectedNorm := strings.ReplaceAll(string(expected), "\r\n", "\n")
+	expectedNorm := normalizeGolden(string(expected))
 	if expectedNorm != actualNorm {
 		t.Errorf("golden mismatch for %s:\n--- Expected ---\n%s\n--- Actual ---\n%s", goldenPath, expectedNorm, actualNorm)
 	}
 }
 
+func normalizeGolden(text string) string {
+	lines := strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n")
+	for i, line := range lines {
+		lines[i] = strings.TrimRight(line, " \t")
+	}
+	return strings.Join(lines, "\n")
+}
+
 func TestMainViewGoldenSnapshots(t *testing.T) {
 	widths := []int{60, 80, 120}
-	themes := []struct {
-		name  string
-		theme tui.Theme
-	}{
-		{"dark", tui.DarkTheme()},
-		{"light", tui.LightTheme()},
-	}
-
-	for _, th := range themes {
+	for _, name := range []string{"dark", "light"} {
+		theme, err := tui.LoadTheme("forge-" + name)
+		if err != nil {
+			t.Fatal(err)
+		}
 		for _, w := range widths {
-			testName := fmt.Sprintf("%s_%d", th.name, w)
+			testName := fmt.Sprintf("%s_%d", name, w)
 			t.Run(testName, func(t *testing.T) {
 				p := mock.New()
 				s := agent.NewLocal(agent.Config{Provider: p})
 				defer s.Close()
 
-				m := tui.New(s, th.theme)
+				m := tui.New(s, theme)
 				m.SetProviderInfo("openai", "gpt-4o")
 				m.SetVersion("0.1.0")
 				m.SetGitBranch("main")
@@ -93,7 +97,7 @@ func TestMainViewGoldenSnapshots(t *testing.T) {
 				m = newM.(tui.Model)
 
 				view := tui.StripANSI(m.View())
-				goldenPath := filepath.Join("testdata", "golden", fmt.Sprintf("main_%d_%s.golden", w, th.name))
+				goldenPath := filepath.Join("testdata", "golden", fmt.Sprintf("main_%d_%s.golden", w, name))
 				compareOrUpdateGolden(t, goldenPath, view)
 			})
 		}

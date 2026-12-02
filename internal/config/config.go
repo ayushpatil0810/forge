@@ -255,7 +255,7 @@ func DefaultConfig() Config {
 		MaxTokens:      4096,
 		PermissionMode: "ask",
 		WorkspaceRoot:  ".",
-		Theme:          "dark",
+		Theme:          "forge-dark",
 		Context: &ContextConfig{
 			AutoCompact:        &autoCompact,
 			Window:             0,

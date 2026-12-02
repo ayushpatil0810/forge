@@ -364,9 +364,8 @@ func TestTUINarrowAndShortLayout(t *testing.T) {
 
 	view := stripANSI(m.View())
 
-	// Compact banner header (FORGE instead of ascii art)
-	if !strings.Contains(view, "FORGE") {
-		t.Fatalf("expected compact banner for narrow terminal, got:\n%s", view)
+	if !strings.Contains(view, "Forge") {
+		t.Fatalf("expected Forge banner for narrow terminal, got:\n%s", view)
 	}
 	// Under height 20, help text is omitted to maximize viewport
 	if strings.Contains(view, "Alt+Enter: newline") {

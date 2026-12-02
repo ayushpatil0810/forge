@@ -1,0 +1,20 @@
+{
+  "name": "forge-light",
+  "is_dark": false,
+  "background": "#F5F3EF",
+  "surface": "#FFFFFF",
+  "raised": "#E9E7E3",
+  "foreground": "#121212",
+  "primary": "#A84300",
+  "secondary": "#1D4ED8",
+  "accent": "#943B00",
+  "muted": "#555B65",
+  "error": "#B91C1C",
+  "success": "#166534",
+  "warning": "#854D0E",
+  "border": "#777B82",
+  "checkpoint": "#6D28D9",
+  "diff_added_bg": "#DCFCE7",
+  "diff_removed_bg": "#FEE2E2",
+  "glamour_style": "light"
+}

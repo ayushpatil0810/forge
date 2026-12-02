@@ -12,35 +12,24 @@ import (
 )
 
 type Theme struct {
-	Name         string         `json:"name"`
-	IsDark       bool           `json:"is_dark"`
-	Background   lipgloss.Color `json:"background"`
-	Foreground   lipgloss.Color `json:"foreground"`
-	Primary      lipgloss.Color `json:"primary"`
-	Secondary    lipgloss.Color `json:"secondary"`
-	Accent       lipgloss.Color `json:"accent"`
-	Muted        lipgloss.Color `json:"muted"`
-	Error        lipgloss.Color `json:"error"`
-	Success      lipgloss.Color `json:"success"`
-	Warning      lipgloss.Color `json:"warning"`
-	Border       lipgloss.Color `json:"border"`
-	GlamourStyle string         `json:"glamour_style"`
-}
-
-type themeRaw struct {
-	Name         string `json:"name"`
-	IsDark       bool   `json:"is_dark"`
-	Background   string `json:"background"`
-	Foreground   string `json:"foreground"`
-	Primary      string `json:"primary"`
-	Secondary    string `json:"secondary"`
-	Accent       string `json:"accent"`
-	Muted        string `json:"muted"`
-	Error        string `json:"error"`
-	Success      string `json:"success"`
-	Warning      string `json:"warning"`
-	Border       string `json:"border"`
-	GlamourStyle string `json:"glamour_style"`
+	Name          string         `json:"name"`
+	IsDark        bool           `json:"is_dark"`
+	Background    lipgloss.Color `json:"background"`
+	Surface       lipgloss.Color `json:"surface"`
+	Raised        lipgloss.Color `json:"raised"`
+	Foreground    lipgloss.Color `json:"foreground"`
+	Primary       lipgloss.Color `json:"primary"`
+	Secondary     lipgloss.Color `json:"secondary"`
+	Accent        lipgloss.Color `json:"accent"`
+	Muted         lipgloss.Color `json:"muted"`
+	Error         lipgloss.Color `json:"error"`
+	Success       lipgloss.Color `json:"success"`
+	Warning       lipgloss.Color `json:"warning"`
+	Border        lipgloss.Color `json:"border"`
+	Checkpoint    lipgloss.Color `json:"checkpoint"`
+	DiffAddedBG   lipgloss.Color `json:"diff_added_bg"`
+	DiffRemovedBG lipgloss.Color `json:"diff_removed_bg"`
+	GlamourStyle  string         `json:"glamour_style"`
 }
 
 func loadFromFS(filename string) (Theme, error) {
@@ -48,32 +37,17 @@ func loadFromFS(filename string) (Theme, error) {
 	if err != nil {
 		return Theme{}, err
 	}
-	var raw themeRaw
-	if err := json.Unmarshal(data, &raw); err != nil {
+	var theme Theme
+	if err := json.Unmarshal(data, &theme); err != nil {
 		return Theme{}, fmt.Errorf("parsing theme %q: %w", filename, err)
 	}
-	return Theme{
-		Name:         raw.Name,
-		IsDark:       raw.IsDark,
-		Background:   lipgloss.Color(raw.Background),
-		Foreground:   lipgloss.Color(raw.Foreground),
-		Primary:      lipgloss.Color(raw.Primary),
-		Secondary:    lipgloss.Color(raw.Secondary),
-		Accent:       lipgloss.Color(raw.Accent),
-		Muted:        lipgloss.Color(raw.Muted),
-		Error:        lipgloss.Color(raw.Error),
-		Success:      lipgloss.Color(raw.Success),
-		Warning:      lipgloss.Color(raw.Warning),
-		Border:       lipgloss.Color(raw.Border),
-		GlamourStyle: raw.GlamourStyle,
-	}, nil
+	return theme, nil
 }
 
 // LoadTheme loads a theme by name with automatic environment and fallback handling.
 func LoadTheme(name string) (Theme, error) {
 	// Respect NO_COLOR standard (https://no-color.org/) and TERM=dumb
-	if os.Getenv("NO_COLOR") != "" || os.Getenv("TERM") == "dumb" {
-		lipgloss.SetColorProfile(termenv.Ascii)
+	if isDumbTerminal() {
 		return MonochromeTheme(), nil
 	}
 
@@ -82,7 +56,6 @@ func LoadTheme(name string) (Theme, error) {
 	case "", "auto":
 		return AdaptiveTheme(), nil
 	case "monochrome":
-		lipgloss.SetColorProfile(termenv.Ascii)
 		return MonochromeTheme(), nil
 	case "dark":
 		return DarkTheme(), nil
@@ -97,7 +70,7 @@ func LoadTheme(name string) (Theme, error) {
 		if err == nil {
 			return t, nil
 		}
-		return DarkTheme(), fmt.Errorf("unknown theme %q (available: dark, light, catppuccin-mocha, tokyo-night, auto, monochrome)", name)
+		return forgeTheme(true), fmt.Errorf("unknown theme %q (available: forge-dark, forge-light, dark, light, catppuccin-mocha, tokyo-night, auto, monochrome)", name)
 	}
 }
 
@@ -164,8 +137,18 @@ func MonochromeTheme() Theme {
 }
 
 func AdaptiveTheme() Theme {
-	if termenv.HasDarkBackground() {
+	return forgeTheme(termenv.HasDarkBackground())
+}
+
+func forgeTheme(dark bool) Theme {
+	if dark {
+		if t, err := loadFromFS("forge-dark.json"); err == nil {
+			return t
+		}
 		return DarkTheme()
+	}
+	if t, err := loadFromFS("forge-light.json"); err == nil {
+		return t
 	}
 	return LightTheme()
 }
@@ -183,41 +166,84 @@ type Styles struct {
 	ToolCardError   lipgloss.Style
 	ToolCardRunning lipgloss.Style
 	ToolCardOutput  lipgloss.Style
+	Selected        lipgloss.Style
+	Warning         lipgloss.Style
+	Checkpoint      lipgloss.Style
+	DiffAdded       lipgloss.Style
+	DiffRemoved     lipgloss.Style
+	PermissionBox   lipgloss.Style
 }
 
 func NewStyles(t Theme) Styles {
-	return Styles{
-		UserPrompt: lipgloss.NewStyle().
+	base := lipgloss.NewStyle()
+	profile := lipgloss.ColorProfile()
+	if t.Name == "monochrome" || isDumbTerminal() {
+		renderer := lipgloss.NewRenderer(os.Stdout)
+		renderer.SetColorProfile(termenv.Ascii)
+		base = renderer.NewStyle()
+		profile = termenv.Ascii
+	}
+	if t.Surface != "" && profile <= termenv.ANSI256 {
+		base = base.Foreground(t.Foreground).Background(t.Background)
+	}
+	s := Styles{
+		UserPrompt: base.
 			Bold(true).
 			Foreground(t.Primary),
-		AssistantText: lipgloss.NewStyle().
+		AssistantText: base.
 			Foreground(t.Foreground),
-		SystemInfo: lipgloss.NewStyle().
+		SystemInfo: base.
 			Italic(true).
 			Foreground(t.Muted),
-		ErrorText: lipgloss.NewStyle().
+		ErrorText: base.
 			Bold(true).
 			Foreground(t.Error),
-		StatusBar: lipgloss.NewStyle().
+		StatusBar: base.
 			Foreground(t.Muted),
-		HelpText: lipgloss.NewStyle().
+		HelpText: base.
 			Foreground(t.Muted),
-		BorderBox: lipgloss.NewStyle().
+		BorderBox: base.
 			Border(lipgloss.RoundedBorder()).
 			BorderForeground(t.Border),
-		ActivityLabel: lipgloss.NewStyle().
+		ActivityLabel: base.
 			Bold(true).
 			Foreground(t.Secondary),
-		ToolCardSuccess: lipgloss.NewStyle().
+		ToolCardSuccess: base.
 			Bold(true).
 			Foreground(t.Success),
-		ToolCardError: lipgloss.NewStyle().
+		ToolCardError: base.
 			Bold(true).
 			Foreground(t.Error),
-		ToolCardRunning: lipgloss.NewStyle().
+		ToolCardRunning: base.
 			Bold(true).
 			Foreground(t.Accent),
-		ToolCardOutput: lipgloss.NewStyle().
+		ToolCardOutput: base.
 			Foreground(t.Muted),
+		Warning: base.Bold(true).Foreground(t.Warning),
 	}
+	s.Selected = s.UserPrompt
+	s.Checkpoint = s.ActivityLabel
+	s.DiffAdded, s.DiffRemoved = s.ToolCardSuccess, s.ToolCardError
+	s.PermissionBox = s.BorderBox
+	if t.Surface != "" {
+		s.PermissionBox = s.BorderBox.BorderForeground(t.Warning)
+		s.Checkpoint = s.Checkpoint.Foreground(t.Checkpoint)
+		s.ToolCardOutput = s.AssistantText
+		if profile <= termenv.ANSI256 {
+			s.BorderBox = s.BorderBox.BorderBackground(t.Background)
+			s.PermissionBox = s.PermissionBox.BorderBackground(t.Background)
+			s.Selected = s.Selected.Background(t.Raised)
+			s.DiffAdded = s.DiffAdded.Background(t.DiffAddedBG)
+			s.DiffRemoved = s.DiffRemoved.Background(t.DiffRemovedBG)
+			s.ToolCardOutput = s.ToolCardOutput.Background(t.Surface)
+		}
+	}
+	return s
+}
+
+func fitPanel(style lipgloss.Style, width int) lipgloss.Style {
+	if width < 12 {
+		style = style.UnsetBorderStyle().UnsetPadding()
+	}
+	return style.Width(max(1, width-style.GetHorizontalBorderSize())).MaxWidth(width)
 }
