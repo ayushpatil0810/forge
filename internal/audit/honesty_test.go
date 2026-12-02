@@ -112,6 +112,20 @@ func TestAuditChainRecoversAfterStateWriteFailure(t *testing.T) {
 	}
 }
 
+func TestAuditContinuesSessionAcrossLoggers(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "audit.jsonl")
+	cfg := Config{Enabled: true, Required: true, Path: path}
+	first, second := New(cfg), New(cfg)
+	for _, logger := range []*Logger{first, second, first} {
+		if err := logger.LogRecord(t.Context(), Record{SessionID: "resumed", Event: "tool_requested"}, ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n, err := Verify(path, "resumed"); err != nil || n != 3 {
+		t.Fatalf("expected three records in the resumed chain, got %d, %v", n, err)
+	}
+}
+
 func TestSummarizeOmitsBodiesAndCapsCommands(t *testing.T) {
 	body := "FILEBODYSECRET-xyz"
 	got := SummarizeAction("write_file", `{"path":"a.txt","content":"FILEBODYSECRET-xyz"}`)

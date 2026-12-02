@@ -10,9 +10,9 @@ Forge supports both hosted cloud providers (OpenAI, Anthropic, Google Gemini) an
 |---|---|---|
 | **OpenAI** | **Live-Verified** | Fully tested with real network calls (chat, tools, bash fix loop). |
 | **Anthropic** | **Experimental** | Fully implemented and contract-tested; not live-verified against live API. |
-| **Google Gemini** | **Experimental** | Fully implemented and contract-tested; not live-verified against live API. |
+| **Google Gemini** | **Live chat verified** | A headless chat request passed with Gemini 2.5 Flash. Tool calls are contract-tested. |
 | **Ollama** | **Contract-Tested** | Local runtime via loopback; contract-tested with single-chunk tool calls and omitted usage handling. |
-| **LM Studio** | **Contract-Tested** | Local runtime via loopback; contract-tested with OpenAI-compatible endpoint. |
+| **LM Studio** | **Compatible server verified** | Live chat passed through the LM Studio adapter with Qwen served by llama.cpp. The LM Studio app check is pending. |
 
 ---
 
