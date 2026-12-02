@@ -1,0 +1,79 @@
+name: Release package smoke
+on:
+  push:
+    branches: [codex/release-runtime-smoke]
+permissions:
+  contents: read
+env:
+  RELEASE_SHA: 36870e7fbf9aa7b9be405b71aa15d6f35bde7cf1
+  GOTOOLCHAIN: local
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ env.RELEASE_SHA }}
+          fetch-depth: 0
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff
+        with:
+          go-version: '1.27.4'
+      - uses: goreleaser/goreleaser-action@e435ccd777264be153ace6237001ef4d979d3a7a
+        with:
+          version: v2.20.2
+          args: release --snapshot --clean
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: snapshot
+          path: |
+            dist/*.tar.gz
+            dist/*.zip
+            dist/checksums.txt
+          retention-days: 1
+  smoke:
+    needs: build
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: macos-15-intel, target: darwin_amd64 }
+          - { runner: macos-latest, target: darwin_arm64 }
+          - { runner: windows-11-arm, target: windows_arm64 }
+          - { runner: ubuntu-24.04-arm, target: linux_arm64 }
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: snapshot
+      - name: Verify and run package
+        shell: pwsh
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          $suffix = if ($IsWindows) { 'zip' } else { 'tar.gz' }
+          $archive = Get-ChildItem -File -Filter "*_${env:TARGET}.$suffix"
+          if (@($archive).Count -ne 1) { throw 'Expected one archive for this target' }
+          $checksum = Get-Content checksums.txt | Where-Object { ($_ -split '\s+')[1] -eq $archive.Name }
+          if ((Get-FileHash $archive.FullName).Hash -ine ($checksum -split '\s+')[0]) { throw 'Archive checksum mismatch' }
+          $scratch = Join-Path $env:RUNNER_TEMP 'forge-package'
+          New-Item -ItemType Directory $scratch | Out-Null
+          if ($IsWindows) {
+            Expand-Archive $archive.FullName $scratch
+            $binary = Join-Path $scratch 'forge.exe'
+          } else {
+            tar -xzf $archive.FullName -C $scratch
+            if ($LASTEXITCODE -ne 0) { throw 'Archive extraction failed' }
+            $binary = Join-Path $scratch 'forge'
+          }
+          Set-Location $scratch
+          $version = & $binary --version
+          $version
+          if ($LASTEXITCODE -ne 0 -or $version -notlike "*$env:RELEASE_SHA*") { throw 'Unexpected package version' }
+          $result = & $binary --yes run --demo --demo-speed 0 --no-session --permission-mode accept-edits --output json 'Fix the discount boundary' | Out-String | ConvertFrom-Json
+          $steps = ($result.tools | ForEach-Object { $_.name + '=' + $_.status }) -join ', '
+          $steps
+          if ($LASTEXITCODE -ne 0 -or $result.status -ne 'completed' -or $steps -ne 'bash=error, read_file=ok, edit_file=ok, bash=ok') {
+            $result.tools | Select-Object name,status,error | Format-List
+            throw 'Offline package demo failed'
+          }
