@@ -18,7 +18,7 @@ The output will be rendered to `docs/demo/demo.gif`.
 
 ## Demo Flags & Simulation Speed
 
-Forge's `--demo` flag runs a completely self-contained, deterministic simulation of the autonomous fix loop. It operates with zero API keys and **requires no external Go or shell toolchain**:
+Forge's `--demo` flag runs a deterministic simulation of the autonomous fix loop. It needs Git 2.32 or newer for checkpoints and runs without Go or API keys.
 - `--demo`: Launches the boundary-condition fix simulation.
 - `--demo-speed <float>`: Multiplier for keystroke and streaming delays:
   - `1.0` *(default)*: Realistic typing pace suitable for recordings and interactive previews.

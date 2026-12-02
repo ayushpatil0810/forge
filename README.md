@@ -17,7 +17,7 @@ It gives developers an autonomous programming partner directly in the terminalâ€
 
 ## Highlights
 
-- **Multi-Provider Architecture**: First-class support for **OpenAI** (verified live), **Anthropic** and **Google Gemini** (contract-tested, live verification pending), local models via **Ollama**, and an offline deterministic **Mock Replayer**.
+- **Multi-Provider Architecture**: Hosted models from **OpenAI**, **Anthropic**, and **Google Gemini**, local models through **Ollama** and **LM Studio**, and an offline deterministic **Mock Replayer**.
 - **Shadow Git Checkpoints & Undo**: Automatic snapshot before mutating tool calls. Instant rollback via `/undo` or `forge undo` without touching user commit history.
 - **Autonomous Fix Loop**: Dispatches builds and test suites, isolates errors, inspects code, applies targeted edits, and re-verifies until tests pass.
 - **Safety First (`SEC-1`â€“`SEC-6`)**: Four permission policies (`ask`, `accept-edits`, `plan`, `yolo`), dangerous command interception, protected path enforcement (`.git/`, `.env*`, `.ssh/`), process-tree isolation, and zero project credentials.
@@ -34,9 +34,9 @@ It gives developers an autonomous programming partner directly in the terminalâ€
 | :--- | :--- | :--- |
 | **OpenAI** | Production ready | **Verified live** (explore, edit, autonomous fix loop) |
 | **Anthropic** | Implemented | Contract-tested; experimental, not live-verified |
-| **Google Gemini** | Implemented | Contract-tested; experimental, not live-verified |
+| **Google Gemini** | Implemented | Live chat smoke test passed with Gemini 2.5 Flash. Tool calls are contract-tested. |
 | **Ollama (Local)** | Local runtime | Contract-tested; zero-cost local open weights |
-| **LM Studio (Local)** | Local runtime | Contract-tested; OpenAI-compatible local server |
+| **LM Studio (Local)** | Local runtime | Live local chat passed against llama.cpp through the LM Studio adapter. The LM Studio app check is pending. |
 | **Mock Replayer** | Production ready | Verified in CI test suite |
 
 On first launch, type the model ID from your provider. Use `/models` to switch among models you have saved. See [docs/providers.md](docs/providers.md) and [docs/local-models.md](docs/local-models.md).
@@ -91,6 +91,16 @@ For detailed component designs and execution flowcharts, see [docs/architecture.
 
 ### 1. Installation
 
+#### Release archives
+
+Download the archive for your OS and architecture from the [Forge releases page](https://github.com/ayushpatil0810/forge/releases/latest). Forge v0.1.0 ships Linux and macOS tarballs and Windows ZIP files for both `amd64` and `arm64`.
+
+Compare the archive's SHA-256 hash with its entry in `checksums.txt` before extracting it. Use `Get-FileHash <archive>` in PowerShell, `sha256sum <archive>` on Linux, or `shasum -a 256 <archive>` on macOS. From the extracted directory, run `.\forge.exe --version` on Windows or `./forge --version` on Linux and macOS.
+
+Foundry also ships a command named `forge`. If both are installed, use the executable's full path to select this Forge.
+
+Install Git 2.32 or newer and make it available on `PATH` for the offline fix-loop demo and for tools that change files. Forge uses Git for workspace checkpoints.
+
 #### Build from Source
 Use Go 1.27.4 to match the release toolchain.
 
@@ -101,10 +111,6 @@ go build ./cmd/forge
 ```
 
 This produces `forge` on Linux and macOS or `forge.exe` on Windows. Run `./forge --version` or `.\forge.exe --version` from the checkout. Add the executable to your `PATH` to run the examples below as `forge`.
-
-#### Release archives
-
-Until the first tagged release, build from source. Tagged releases will provide `forge_<version>_<os>_<arch>.tar.gz` for Linux and macOS and `.zip` archives for Windows, for `amd64` and `arm64`. Verify your archive against `checksums.txt` on the release page before extracting it.
 
 ### 2. First launch
 
@@ -253,10 +259,10 @@ For the complete schema, environment variables, local Ollama setup, and preceden
 | **Slice 1: Core Contracts** | `DONE` | `Session`, `Event` streaming, mock replayer, loop guards |
 | **Slice 2: Chat & Streaming** | `DONE` | Bubble Tea interactive TUI, markdown rendering |
 | **Slice 3: Read-Only Tools** | `DONE` | `read_file`, `list_dir`, `grep`, `glob`, prompt injection defenses |
-| **Slice 3b: Multi-Provider** | `DONE` | OpenAI verified live; Anthropic and Gemini experimental, not live-verified |
+| **Slice 3b: Multi-Provider** | `DONE` | Live OpenAI and Gemini requests passed. Anthropic is contract-tested. |
 | **Slice 4: File Editing** | `DONE` | Exact string replacement (`edit_file`), unified diff review cards |
 | **Slice 5: Autonomous Fix Loop** | `DONE` | Native shell execution, process group kill, stall guard |
-| **Slice 6: Hardening & Release** | `DOING` | Layered config, themes, error guidance, goreleaser (awaiting fresh machine check and demo recording) |
+| **Slice 6: Hardening & Release** | `DOING` | v0.1.0 shipped with six verified archives. A clean Linux install passed. Demo recording is deferred until the UI and branding revamp. |
 | **Slice 7: Checkpoints & Undo** | `DOING` | Shadow Git repo, atomic rollback, benchmarked on 10k files (awaiting live run) |
 | **Slice 8: Onboarding & Credentials** | `DOING` | First launch opens setup: provider, OS-keychain API key, and a model ID you type. `/settings` and `/models` reopen it (awaiting live run) |
 | **Slice 9: Sessions & Persistence** | `DOING` | SQLite persistence, crash-safety synthesis, resume CLI & picker, undo continuity (awaiting live run) |
@@ -286,3 +292,7 @@ Test autonomous fix loop against sample fixtures:
 # Bash
 ./scripts/try-fixture.sh boundary
 ```
+
+## License
+
+Forge is released under the [MIT License](LICENSE).

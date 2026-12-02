@@ -486,7 +486,7 @@ All events are plain, JSON-serializable structs (Wails generates TypeScript type
 ## 14. Open Questions & As-Built Decisions
 
 1. **Project Name**: Kept as "forge".
-2. **License**: Undecided (awaiting user decision; see Known Issues).
+2. **License**. Forge is released under the [MIT License](../LICENSE). Copyright © 2026 Ayush Patil.
 3. **Shell Strategy on Windows**: As-built uses native shell detection (`pwsh` > `powershell.exe` > `cmd.exe`) with user-configurable overrides (`--shell` flag, config file).
 4. **Checkpoint Mechanism**: As-built uses an isolated shadow Git repository in `os.UserCacheDir()` with strict environment isolation, avoiding user commit log pollution.
 5. **Headless Execution**: Canonical form `forge run "prompt"` with `--output text|json|stream-json`, `--permission-mode`, `--max-turns`.

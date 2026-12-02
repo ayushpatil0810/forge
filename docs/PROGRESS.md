@@ -4,8 +4,8 @@
 > Source of truth for requirements is `SPEC.md`. This file tracks execution only.
 > Specification coverage matrix: [docs/COVERAGE.md](COVERAGE.md)
 
-**Last updated:** 2026-11-15 by lead engineer
-**Current phase:** Phase 1 Complete → Phase 2 (Slice 9b Complete; Ready for PR Review)
+**Last updated:** 2026-12-02
+**Current phase:** v0.1.0 published. First-install and interactive verification are next.
 
 ---
 
@@ -29,7 +29,7 @@
 
 ## 1. Current focus
 
-> Slice 9b (Automatic context compaction and token/cost budgets) is fully implemented and all exit checks passed under `-race` (50-turn scripted compaction test, 144k exec fuzz property test, budget exit code tests, TUI tests). Ready for PR review on `feat/compaction-budgets`.
+Forge v0.1.0 was published from `a6d1450` after all seven CI jobs passed. The six snapshot targets passed runtime smoke tests. All six published archives matched their SHA-256 hashes and contained the MIT license. The published Linux x64 archive passed a clean install and demo in Ubuntu Base with Git installed and Go absent. Demo recording is deferred until the UI and branding revamp. [Release](https://github.com/ayushpatil0810/forge/releases/tag/v0.1.0) · [Post-merge CI](https://github.com/ayushpatil0810/forge/actions/runs/46789198380)
 
 ---
 
@@ -128,7 +128,7 @@ _Goal: the agent can answer questions about a codebase._
 
 **Exit check:** "Explain how this repo is structured" works on a fixture repo, with visible tool cards and no writes (verified live on OpenAI).
 
-### Slice 3b: Multi-provider: OpenAI + Gemini `DONE (OpenAI verified live; Anthropic and Gemini experimental, not live-verified)`
+### Slice 3b: Multi-provider: OpenAI + Gemini `DONE`
 
 _Goal: provider-agnostic core with OpenAI and Gemini streaming, catalog, and shared retry/contract suite._
 
@@ -139,7 +139,7 @@ _Goal: provider-agnostic core with OpenAI and Gemini streaming, catalog, and sha
 - [x] Layered config `--provider` and `--model` wiring with factory
 - [x] Token cost tracking and display in TUI footer
 
-**Exit check:** the provider contract test suite passes for Anthropic, OpenAI, and Gemini under `-race` (OpenAI verified live; Anthropic and Gemini experimental, not live-verified).
+**Exit check:** the provider contract test suite passes for Anthropic, OpenAI, and Gemini under `-race`. Live chat requests passed for OpenAI and Gemini. Anthropic live testing and Gemini live tool calls remain open.
 
 ### Slice 4: Edit + approve (the agent can change code) `DONE`
 
@@ -168,7 +168,7 @@ _Goal: the MVP "fix a failing test" scenario works end-to-end._
 
 **Exit check (MVP exit criteria from SPEC §10):** given a fixture Go repo with a failing test, the agent finds the bug, edits the code, runs `go test`, and reports success, entirely within the TUI (verified live on OpenAI).
 
-### Slice 6: MVP hardening and demo `DOING` (awaiting my fresh-machine check and demo recording)
+### Slice 6: MVP hardening and demo `DOING` (demo recording deferred until the revamp)
 
 _Goal: something you can show and publish._
 
@@ -177,11 +177,12 @@ _Goal: something you can show and publish._
 - [x] Theme tokens in a single place (`themes/`), dark, light, catppuccin-mocha, tokyo-night, auto, monochrome `T-8`, `T-11`, WCAG $\ge 4.5:1$ contrast test
 - [x] Golden snapshots of main view (60, 80, 120 cols under dark/light) and error classes in `internal/tui/golden_test.go`
 - [x] Glyph width & visual truncation tests (`runewidth`), ASCII fallback for `TERM=dumb`
-- [x] Deterministic demo (`--demo`, `--demo-speed`, zero external toolchain required)
+- [x] Deterministic demo (`--demo`, `--demo-speed`, requires Git for checkpoints and runs without Go or API keys)
 - [x] First pre-release readiness via GoReleaser config and CGO_ENABLED=0 builds across 6 targets
+- [x] Publish v0.1.0 with verified checksums and the MIT license in all six archives
 - [x] README with install steps, architecture diagram, honesty pass, and VHS demo tape (`docs/demo/demo.tape`)
 
-**Exit check:** a fresh machine can install the binary, set an API key, and complete the Slice 5 scenario by following the README (verified via clean-room build & demo test; awaiting user fresh-machine check).
+**Exit check:** the published Linux x64 archive installed and completed the offline fix loop in a clean Ubuntu userland. Live TUI onboarding on a fresh machine is pending.
 
 ### Slice 7: Checkpoints and undo `DOING` (awaiting my live run)
 
@@ -217,7 +218,7 @@ _Goal: secure credential management, local model detection, first-run wizard, an
 - [x] TUI commands: `/settings`, `/models`, `/model <id>`, `/provider`, `/auth`. Known model IDs still get a context-window check (`L-7`)
 - [x] Complete documentation: `docs/providers.md`, `docs/local-models.md`, `README.md`, `docs/configuration.md`, `docs/COVERAGE.md`
 
-**Exit check:** The TUI setup test starts with a mock and verifies that the wizard installs the adapter that sends the selected model ID and streams a loopback response. It checks the credential header, keyring, terminal output, and saved configuration. `TestConfigAndAuthStatusHideCredentialValues` verifies redaction through the CLI commands. Live provider verification is still pending.
+**Exit check:** The TUI setup test starts with a mock and verifies that the wizard installs the adapter that sends the selected model ID and streams a loopback response. It checks the credential header, keyring, terminal output, and saved configuration. `TestConfigAndAuthStatusHideCredentialValues` verifies redaction through the CLI commands. Live headless OpenAI and Gemini chat passed. Manual TUI onboarding and keychain checks remain open.
 
 ### Slice 9: SQLite session persistence and resume `DOING (awaiting live run)`
 
@@ -292,6 +293,8 @@ Newest first. Format: `YYYY-MM-DD · Slice N · what was done · evidence (commi
 
 | Date       | Slice | What                                                                                                                      | Evidence                                              |
 | ---------- | ----- | ------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------- |
+| 2026-12-02 | 6, 7, 9, 9a | Verified clean Linux installation and Windows checkpoint, undo, and resume. Fixed audit sequence continuity across resume. | Published v0.1.0 install and workflow checks. Windows build with the fix verified all 24 audit records. |
+| 2026-12-02 | 6     | Published the first tagged release with the MIT license and checksums for six archives. All snapshot targets passed the offline demo. | [v0.1.0](https://github.com/ayushpatil0810/forge/releases/tag/v0.1.0) · [Native smoke CI](https://github.com/ayushpatil0810/forge/actions/runs/46787789552) |
 | 2026-11-15 | 9b    | Context compaction (A-7) and token/cost budgets (A-6): unified ContextInfo resolver with strict precedence (flag, user config, local server probe, catalog fallback, unknown), PriceInfo resolver with catalog note, token accounting (ground truth + calibration ratio), proactive multi-tier compaction (Tier 1 tool output clearing at 60%, Tier 2 summarization with deterministic facts & injection hardening at 80%, emergency at 92%), reactive single-retry compaction on typed *llm.ContextLengthError, immutable s.history transcript (Amendment E), SQLite compactions table & resume reconstruction via agent.BuildModelView, budget tracker (--max-cost, --max-tokens, budget.* config, exit code 5, exit code 2 on unknown price), TUI footer budget display, /cost, /budget, /compact, /model metadata | `internal/agent/scripted_50turn_test.go`, `internal/agent/fuzz_compaction_test.go` (144k execs), `internal/agent/compact_test.go`, `internal/agent/budget_test.go`, `cmd/forge/budget_exit_test.go`; all pass under `-race` |
 | 2026-11-14 | review | Security review fixes F-006, F-007, F-008, F-010, F-021, F-015, F-014, F-001, F-002, F-017 on `fix/security-1` | See the Security review fixes section. Regression tests are named in `docs/COVERAGE.md` for SEC-1, S-5, SEC-6, SEC-8, and P-6 |
 | 2026-11-13 | 9a    | Layered security policies, audit logging and secret handling: user (~/.forge/policy.json) and project (.forge/policy.json) policies (P-4), untrusted repo defense (ignore project allow rules), hard safety floor, shell command segment splitting/opacity/hazard analysis, path matching, credential file prompt in all modes and grep/glob skip (SEC-5, P-6), high-confidence regex redactor, 5 approval keys (y, a, A, n, f with 500-char redacted feedback) (P-3), CLI policy commands, tamper-evident SHA-256 hash-chained JSONL audit log with verify/rotation/fail-closed (P-7), docs (policy.md, audit.md, VERIFY.md) | `cmd/forge/policy_audit_exit_test.go:TestSlice9a_AutomatedExitCheck` (1.735s), `internal/policy/bash_test.go`, `internal/redact/redact_test.go`, `internal/audit/logger_test.go`, `internal/tui/approval_teatest_test.go`; all pass under `-race` |
@@ -319,9 +322,8 @@ Newest first. Format: `YYYY-MM-DD · Slice N · what was done · evidence (commi
 
 | ID      | Severity | Description                                                                 | Found in | Workaround / note                                                                    |
 | ------- | -------- | --------------------------------------------------------------------------- | -------- | ------------------------------------------------------------------------------------ |
-| ISSUE-2 | major    | CI not confirmed green on all three OSes (Linux, macOS, Windows) by user    | Slice 0  | All tests pass locally under -race on Windows; awaiting human confirmation in GitHub |
-| ISSUE-3 | minor    | Anthropic and Gemini experimental; Ollama and LM Studio contract-tested only | Slice 3b | Documented as experimental / contract-tested; no live testing planned                |
-| ISSUE-4 | blocker  | License undecided; keep project name "forge" (blocks tagging v0.1.0)        | Slice 0  | Kept name "forge"; license remains undecided; blocks tagging v0.1.0                  |
+| ISSUE-3 | minor    | Provider verification gaps | Slice 3b | Live checks remain for Anthropic, Gemini tool calls, Ollama, and the LM Studio app. The LM Studio adapter completed live chat against llama.cpp. |
+| ISSUE-5 | major    | v0.1.0 restarts the audit sequence on session resume | Release verification | Fixed in source. A patch release is pending. Existing broken logs retain their original records. |
 
 _Severity: `blocker` (stops a slice) · `major` · `minor` · `cosmetic`_
 
@@ -330,6 +332,8 @@ _Severity: `blocker` (stops a slice) · `major` · `minor` · `cosmetic`_
 | ID      | Description                                                                                                                                                                                                         | Fixed in                                                                                                                     |
 | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
 | ISSUE-1 | Local Windows host had 32-bit MinGW GCC in PATH; `go test -race` failed with cc1 64-bit not compiled in. Standard `go test ./...` passed locally; local `-race` needed 64-bit GCC.                                 | Pre-flight: installed 64-bit w64devkit GCC 16.2.0 in `C:\Users\ayush\w64devkit\bin` ahead in PATH. `go test -race ./...` passes. |
+| ISSUE-2 | CI confirmation across Linux, macOS, and Windows | All seven jobs passed on the [v0.1.0 commit](https://github.com/ayushpatil0810/forge/actions/runs/46789198380). |
+| ISSUE-4 | License selection and project name | Kept `forge` for v0.1.0. Adopted MIT in [PR #9](https://github.com/ayushpatil0810/forge/pull/9). |
 
 ---
 
@@ -339,6 +343,8 @@ Record anything that deviates from, resolves, or adds to `SPEC.md`. Newest first
 
 | Date       | Decision                                                                 | Reason                                                                             | Spec impact        |
 | ---------- | ------------------------------------------------------------------------ | ---------------------------------------------------------------------------------- | ------------------ |
+| 2026-12-02 | MIT License with Ayush Patil as copyright holder                          | License selected for v0.1.0 and bundled in every archive                           | SPEC §14 Q2        |
+| 2026-12-02 | Kept the `forge` binary name for v0.1.0                                    | Package-manager command naming remains open because Foundry also ships `forge`      | SPEC §14 Q1        |
 | 2026-11-14 | First launch asks for a provider, an API key, and a model ID the user types | The setup screen no longer offers a fixed model list, and opening the app does not require an environment variable | `internal/tui/wizard.go`, `docs/providers.md`, `README.md` |
 | 2026-11-13 | Untrusted repository defense: project policy allow rules strictly ignored | Prevents malicious cloned repositories from obtaining automatic pre-approved execution | `internal/policy`, SPEC §3.3 |
 | 2026-11-13 | Command segment splitting and argument hazard safety floor                | Splitting on unquoted delimiters prevents chained bypasses; hazards (`go test -exec`) forced to prompt | `internal/policy`, SPEC §3.3 |
@@ -375,8 +381,6 @@ Record anything that deviates from, resolves, or adds to `SPEC.md`. Newest first
 | 2026-11-12 | Added repeated identical call detection in loop guard                     | Breaks runaway loops when consecutive calls are identical (A-5)                    | `internal/agent`   |
 | 2026-11-12 | Use `github.com/spf13/cobra` v1.10.2                                     | SPEC §11, actively maintained standard Go CLI                                      | CLI entrypoint     |
 | 2026-11-12 | Standard library for layered config loader                               | Self-contained, zero-dependency, satisfies S-6                                     | `internal/config`  |
-| _pending_  | Project name (placeholder: `forge`)                                      | SPEC §14 Q1                                                                        | Rename across repo |
-| _pending_  | License                                                                  | SPEC §14 Q2                                                                        | None               |
 | _pending_  | Wails v2 vs v3                                                           | SPEC §14 Q3; decide before desktop spike                                           | Desktop phase      |
 | _pending_  | First provider = Anthropic                                               | SPEC §14 Q7                                                                        | None (matches spec)|
 
@@ -386,6 +390,6 @@ _Convert a `_pending_` row to a dated row when decided. If a decision changes a 
 
 ## 6. Next 3 actions
 
-1. Awaiting human live verification: CI status confirmation on GitHub Actions (Linux/macOS/Windows), fresh machine check, demo recording, and human testing of Slices 6, 7, 8, 9, and 9a in live TUI.
-2. Awaiting human resolution of ISSUE-4 (license undecided; keep name "forge") before tagging v0.1.0.
-3. Next planned implementation after human verification & approval: Slice 9b (Context Compaction & Token Budgets, `A-6`, `A-7`).
+1. Review the audit-resume fix for a patch release. Keep existing audit logs for diagnosis if v0.1.0 already wrote duplicate sequence numbers.
+2. Finish the remaining live provider checks as credentials and local runtimes become available.
+3. After the UI and branding revamp, check live onboarding and record the [VHS demo](demo/README.md). Resolve the Foundry command collision before adding package-manager installs.

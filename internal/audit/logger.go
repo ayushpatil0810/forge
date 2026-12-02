@@ -34,12 +34,11 @@ type Config struct {
 }
 
 type Logger struct {
-	cfg             Config
-	mu              sync.Mutex
-	sessionSeq      map[string]int
-	sessionLastHash map[string]string
-	warning         string
-	maxBytes        int64
+	cfg      Config
+	mu       sync.Mutex
+	sessions map[string]sessionCursor
+	warning  string
+	maxBytes int64
 }
 
 type chainState struct {
@@ -57,9 +56,8 @@ func New(cfg Config) *Logger {
 		cfg.MaxMB = 50
 	}
 	return &Logger{
-		cfg:             cfg,
-		sessionSeq:      make(map[string]int),
-		sessionLastHash: make(map[string]string),
+		cfg:      cfg,
+		sessions: make(map[string]sessionCursor),
 	}
 }
 
@@ -78,13 +76,6 @@ func (l *Logger) LogRecord(_ context.Context, rec Record, output string) error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
-	sessionID := rec.SessionID
-	seq := l.sessionSeq[sessionID] + 1
-	prevHash := l.sessionLastHash[sessionID]
-	if prevHash == "" {
-		prevHash = GenesisHash
-	}
-
 	// Tool output hash and size (never raw output in audit log)
 	var outSHA string
 	var outSize *int
@@ -97,30 +88,43 @@ func (l *Logger) LogRecord(_ context.Context, rec Record, output string) error {
 	}
 
 	rec.Timestamp = time.Now().UTC().Format(time.RFC3339Nano)
-	rec.Seq = seq
 	rec.Tool = redact.Redact(rec.Tool)
 	rec.ToolCallID = redact.Redact(rec.ToolCallID)
 	rec.ActionSummary = redact.Redact(rec.ActionSummary)
 	rec.DecisionSource = redact.Redact(rec.DecisionSource)
 	rec.OutputSize, rec.OutputSHA256 = outSize, outSHA
-	rec.PrevSHA256 = prevHash
-
-	recHash, err := ComputeRecordHash(rec)
-	if err != nil {
-		return l.handleError(err)
-	}
-	rec.RecordSHA256 = recHash
-
 	if err := l.withFileLock(func() error {
+		path := statePath(l.cfg.Path)
+		st, _ := readState(path)
+		if st.Sessions == nil {
+			st.Sessions = make(map[string]sessionCursor)
+		}
+		cursor := st.Sessions[rec.SessionID]
+		// A previous append may have reached disk before its cursor write failed.
+		if local := l.sessions[rec.SessionID]; local.Seq > cursor.Seq {
+			cursor = local
+		}
+		rec.Seq = cursor.Seq + 1
+		rec.PrevSHA256 = cursor.Hash
+		if rec.PrevSHA256 == "" {
+			rec.PrevSHA256 = GenesisHash
+		}
+		hash, err := ComputeRecordHash(rec)
+		if err != nil {
+			return err
+		}
+		rec.RecordSHA256 = hash
+
 		if err := l.maybeRotate(); err != nil {
 			return err
 		}
 		if err := l.appendRecord(rec); err != nil {
 			return err
 		}
-		l.sessionSeq[sessionID] = seq
-		l.sessionLastHash[sessionID] = recHash
-		return l.writeState(sessionID, seq, recHash)
+		cursor = sessionCursor{Seq: rec.Seq, Hash: hash}
+		l.sessions[rec.SessionID] = cursor
+		st.Sessions[rec.SessionID] = cursor
+		return writeState(path, st)
 	}); err != nil {
 		return l.handleError(err)
 	}
@@ -151,16 +155,7 @@ func statePath(logPath string) string {
 	return logPath + ".state.json"
 }
 
-func (l *Logger) writeState(sessionID string, seq int, hash string) error {
-	path := statePath(l.cfg.Path)
-	st := chainState{Sessions: map[string]sessionCursor{}}
-	if data, err := os.ReadFile(path); err == nil {
-		_ = json.Unmarshal(data, &st)
-		if st.Sessions == nil {
-			st.Sessions = map[string]sessionCursor{}
-		}
-	}
-	st.Sessions[sessionID] = sessionCursor{Seq: seq, Hash: hash}
+func writeState(path string, st chainState) error {
 	data, err := json.Marshal(st)
 	if err != nil {
 		return err

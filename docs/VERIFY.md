@@ -41,26 +41,30 @@ Record in `docs/PROGRESS.md` under **Known issues** (`ISSUE-2`):
 
 ## 2. Slice 6: Fresh Machine Check & Demo Recording
 
+The v0.1.0 snapshot passed package smoke tests on all six release targets. The published archives passed checksum and license checks. The published Linux x64 build passed the offline demo in a clean Ubuntu Base userland, and the published Windows x64 build passed on the verification host. To verify first installation, use a machine without Forge or Go. Install Git 2.32 or newer for the demo's workspace checkpoints.
+
 ### Steps
-1. On a clean machine (or VM/sandbox container without Go or developer toolchains installed):
-```powershell
-# Copy standalone forge archive or binary
-$forge = "C:\path\to\forge.exe"
+1. Follow the [archive installation instructions](../README.md#release-archives), then run these commands from the extracted directory.
 
-# Verify standalone execution with no external dependencies
-& $forge --version
+   On Windows:
 
-# Run headless demo to verify bundled scripts
-& $forge --demo --headless "explore the workspace and summarize README"
-```
-2. Demo recording with VHS:
-```powershell
-# Ensure vhs is installed
-vhs docs/demo/demo.tape
-```
+   ```powershell
+   .\forge.exe --version
+   .\forge.exe --yes run --demo --demo-speed 0 --no-session --permission-mode accept-edits --output json "Fix the discount boundary"
+   ```
+
+   On Linux and macOS:
+
+   ```bash
+   ./forge --version
+   ./forge --yes run --demo --demo-speed 0 --no-session --permission-mode accept-edits --output json "Fix the discount boundary"
+   ```
+
+2. Record the GIF from a source checkout using the [VHS demo instructions](demo/README.md).
 
 ### Expected Result
 - Binary executes without missing runtime DLLs or C runtime errors.
+- The headless demo reports `completed`. The first test fails as scripted, then the file read, edit, and test rerun succeed.
 - Demo tape records `docs/demo/demo.gif` smoothly within 45–75 seconds.
 
 ### If It Fails
@@ -71,39 +75,27 @@ Record in `docs/PROGRESS.md`:
 
 ## 3. Slice 7: Checkpoints and Undo
 
-*(Dry-runnable with `--demo`)*
-
 ### Steps
 ```powershell
-$scratch = Join-Path $env:TEMP "forge-verify-slice7"
-Remove-Item -Recurse -Force $scratch -ErrorAction SilentlyContinue
+$scratch = Join-Path $env:TEMP ("forge-verify-" + [guid]::NewGuid())
 New-Item -ItemType Directory -Path $scratch | Out-Null
 Set-Location $scratch
-
-# Initialize a git workspace
-git init
-"initial content" | Set-Content file.txt
-git add file.txt
-git commit -m "initial commit"
-
-# Run forge with mock/demo to edit file
-& $forge --demo --yes --root $scratch "modify file.txt to say updated content"
-
-# Verify checkpoint created in user cache (not workspace)
-Test-Path (Join-Path $scratch ".forge/checkpoints") # Must be False
-
-# Verify undo works
+git init --quiet
+'package demo', 'func discount(amount int) bool {', '    if amount > 100 { return true }', '    return false', '}' |
+    Set-Content discount.go
+$original = (Get-FileHash discount.go).Hash
+$firstRun = & $forge --yes run --demo --demo-speed 0 --root $scratch --permission-mode accept-edits --output json "Fix the discount boundary" |
+    Out-String | ConvertFrom-Json
+Select-String -SimpleMatch 'if amount >= 100 {' discount.go
 & $forge checkpoints list --root $scratch
 & $forge undo --root $scratch
-
-# Check content reverted
-Get-Content file.txt
+(Get-FileHash discount.go).Hash -eq $original
 ```
 
 ### Expected Result
 - Workspace `.forge/` contains zero checkpoint files (shadow repo is strictly in `%LOCALAPPDATA%\forge\checkpoints`).
 - Checkpoint lists previous state.
-- `forge undo` cleanly restores `file.txt` to `"initial content"`.
+- `forge undo` restores `discount.go` byte for byte.
 
 ### If It Fails
 Record in `docs/PROGRESS.md`:
@@ -127,33 +119,32 @@ Write-Host "Exit code: $LASTEXITCODE" # Must be 2
 # First launch: setup screen asks for a provider, an API key, and a model ID you type
 & $forge
 
-# Scripted alternative: store a key without opening the TUI
-"sk-proj-your-real-key-here" | & $forge auth login --provider openai --with-key
+# CLI alternative: enter the key at the hidden prompt
+$provider = Read-Host "Provider ID (openai, gemini, or anthropic)"
+& $forge auth login $provider
 
 # Check credential status
 & $forge auth status
 
-# Run live query
-& $forge --provider openai "Say hello and confirm you can read files."
+# Run a live query from an empty scratch directory
+$model = Read-Host "Model ID from your provider"
+& $forge run --provider $provider --model $model --no-session --permission-mode plan "Reply with only the number 42. Do not use tools."
 ```
 
 ### C. Local Provider Check (Ollama or LM Studio)
 *(Optional, if local server running)*
 
 ```powershell
-# Configure local model endpoint
-& $forge config set provider local
-& $forge config set base_url http://localhost:11434/v1
-& $forge config set model llama3
-
-# Run local query
-& $forge "Test local inference."
+# Start the local server and load a chat model first
+$provider = Read-Host "Local provider ID (ollama or lmstudio)"
+$model = Read-Host "Model ID shown by the local server"
+& $forge run --provider $provider --model $model --no-session --permission-mode plan "Reply with only the number 42. Do not use tools."
 ```
 
 ### Expected Result
 - Key securely stored in OS credential store (Windows Credential Manager / macOS Keychain / freedesktop Secret Service).
 - `forge auth status` displays the provider and credential source. The key marker contains no key characters.
-- Inference completes successfully without leaking keys in terminal or logs.
+- Inference returns `42` without calling tools or leaking keys in terminal output or logs.
 
 ### If It Fails
 Record in `docs/PROGRESS.md`:
@@ -163,37 +154,22 @@ Record in `docs/PROGRESS.md`:
 
 ## 5. Slice 9: Sessions and Resumption
 
-*(Dry-runnable with `--demo`)*
-
 ### Steps
+Continue in the scratch workspace from section 3 after undo restores the fixture.
+
 ```powershell
-$scratch = Join-Path $env:TEMP "forge-verify-slice9"
-Remove-Item -Recurse -Force $scratch -ErrorAction SilentlyContinue
-New-Item -ItemType Directory -Path $scratch | Out-Null
-Set-Location $scratch
-git init
-
-# Run initial session
-& $forge --demo --yes --root $scratch "create a file hello.txt containing hello world"
-
-# List sessions
-$sessionsOutput = & $forge sessions list
-Write-Host $sessionsOutput
-
-# Extract session ID and resume
-$sessionId = ($sessionsOutput -split '\n')[1].Split(' ')[0].Trim()
-Write-Host "Resuming session: $sessionId"
-& $forge resume $sessionId --demo --yes "read hello.txt and append a second line"
-
-# Verify session doctor
+& $forge sessions list --root $scratch
+& $forge --yes run --resume $firstRun.session_id --demo --demo-speed 0 --root $scratch --permission-mode accept-edits --output json "Repeat the discount demo"
 & $forge sessions doctor
+& $forge audit verify --root $scratch
 ```
 
 ### Expected Result
 - Session is automatically titled from first prompt.
-- Session persists in SQLite user database (`%LOCALAPPDATA%\forge\forge.db`).
+- Session persists in the user SQLite database (`~/.forge/sessions.db`).
 - Resumption restores full context and conversation history.
-- `forge sessions doctor` reports `Database integrity OK`.
+- `forge sessions doctor` reports `Database integrity: ok`.
+- `forge audit verify` accepts the full audit chain across both runs with the resume fix applied. v0.1.0 restarts the sequence after resume.
 
 ### If It Fails
 Record in `docs/PROGRESS.md`:
@@ -207,8 +183,7 @@ Record in `docs/PROGRESS.md`:
 
 ### Steps
 ```powershell
-$scratch = Join-Path $env:TEMP "forge-verify-slice9a"
-Remove-Item -Recurse -Force $scratch -ErrorAction SilentlyContinue
+$scratch = Join-Path $env:TEMP ("forge-verify-policy-" + [guid]::NewGuid())
 New-Item -ItemType Directory -Path $scratch | Out-Null
 Set-Location $scratch
 git init
@@ -232,16 +207,15 @@ $projPolicy | Set-Content (Join-Path $scratch ".forge\policy.json")
 
 # 4. Verify hard safety floor: dangerous command triggers ask even if allowed
 & $forge policy check bash "go test -exec evil ./..." --root $scratch # Must ask/floor
-
-# 5. Verify audit log and tamper verification
-& $forge audit verify
 ```
+
+Use [the session resume check](#5-slice-9-sessions-and-resumption) to generate and verify an audit log.
 
 ### Expected Result
 - Output explicitly warns that project `allow` rule `bash(*)` is ignored.
 - `git push` is blocked by project `deny` rule.
 - `go test -exec` is caught by argument hazard safety floor.
-- Audit log is written to `%LOCALAPPDATA%\forge\audit\` with `0600` permissions.
+- The workspace audit log is written under `~/.forge/audit/` with `0600` permissions on POSIX systems.
 - `forge audit verify` returns 0 with intact SHA-256 tamper-evident hash chain.
 
 ### If It Fails
@@ -257,19 +231,14 @@ Record in `docs/PROGRESS.md`:
 
 ### Steps
 ```powershell
-# 1. Budget unknown price refusal (Exit code 2)
-& $forge run --provider mock --model unknown-model --max-cost 5.00 "Hello"
-# Must exit with code 2 and complain that pricing is unknown
+# 1. Unpriced models and budget exit codes
+go test -v ./cmd/forge -run "TestBudget_UnknownPriceRefusesToStartWithExitCode2|TestBudget_HeadlessExitCode5"
 
-# 2. Budget enforcement (Exit code 5)
-& $forge run --provider mock --model mock-model --max-cost 0.01 --output json "Run command"
-# Must exit with code 5, status: budget_exceeded
-
-# 3. Context compaction verification
+# 2. Context compaction verification
 go test -v ./internal/agent -run "TestScripted50TurnConversation_CrossingTiers"
 go test -v ./internal/agent -run "TestCompactionRandomizedPropertyChecks"
 
-# 4. TUI verification
+# 3. TUI verification
 go test -v ./internal/tui -run "TestTUI_CompactionEventsAndFooter|TestTUI_Commands_CostAndBudget"
 ```
 
@@ -291,7 +260,7 @@ goreleaser check
 goreleaser release --snapshot --clean --skip=publish
 ```
 
-Verify the six archives in `dist/` against `checksums.txt`. Expect Linux and macOS tarballs and Windows ZIP files for `amd64` and `arm64`. Inspect each archive for the executable and bundled documentation, then run `forge --version` from an extracted archive on its matching system.
+Verify the six archives in `dist/` against `checksums.txt`. Expect Linux and macOS tarballs and Windows ZIP files for `amd64` and `arm64`. Inspect each archive for the executable, `LICENSE`, and bundled documentation. Run the version and offline demo checks from section 2 on each matching system.
 
-Complete the live provider and fresh-machine checks, confirm the project license, and approve the release tag separately.
+Check CI on the exact candidate commit and obtain approval before pushing a release tag. After publication, download the release archives and repeat the checksum and license checks against the published assets.
 
