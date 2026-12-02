@@ -35,6 +35,9 @@ archives:
       - README.md
       - docs/SPEC.md
       - docs/configuration.md
+      - assets/branding/readme-dark.png
+      - assets/branding/readme-light.png
+      - themes/README.md
       - themes/*.json
 
 checksum:

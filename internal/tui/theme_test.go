@@ -66,7 +66,7 @@ func contrastRatio(hex1, hex2 string) (float64, error) {
 }
 
 func TestThemeContrastRatio(t *testing.T) {
-	themesToTest := []string{"dark", "light", "catppuccin-mocha", "tokyo-night"}
+	themesToTest := []string{"forge-dark", "forge-light", "dark", "light", "catppuccin-mocha", "tokyo-night"}
 
 	for _, name := range themesToTest {
 		t.Run(name, func(t *testing.T) {
@@ -94,6 +94,23 @@ func TestThemeContrastRatio(t *testing.T) {
 				}
 				if ratio < 4.5 {
 					t.Errorf("theme %q %s contrast ratio %.2f:1 < 4.5:1 against background %s (color: %s)", name, tokenName, ratio, bg, hex)
+				}
+			}
+			if th.Surface != "" {
+				for _, pair := range []struct {
+					fg, bg string
+					min    float64
+				}{
+					{string(th.Primary), string(th.Raised), 4.5},
+					{string(th.Foreground), string(th.Surface), 4.5},
+					{string(th.Checkpoint), bg, 4.5},
+					{string(th.Warning), bg, 3},
+					{string(th.Success), string(th.DiffAddedBG), 4.5},
+					{string(th.Error), string(th.DiffRemovedBG), 4.5},
+				} {
+					if ratio, err := contrastRatio(pair.fg, pair.bg); err != nil || ratio < pair.min {
+						t.Errorf("%s on %s: %.2f:1, need %.1f (error: %v)", pair.fg, pair.bg, ratio, pair.min, err)
+					}
 				}
 			}
 		})
@@ -158,7 +175,7 @@ func TestThemeRequiredTokens(t *testing.T) {
 }
 
 func TestThemeLoading(t *testing.T) {
-	for _, name := range []string{"dark", "light", "catppuccin-mocha", "tokyo-night", "auto", "monochrome"} {
+	for _, name := range []string{"forge-dark", "forge-light", "dark", "light", "catppuccin-mocha", "tokyo-night", "auto", "monochrome"} {
 		th, err := tui.LoadTheme(name)
 		if err != nil {
 			t.Fatalf("LoadTheme(%q) failed: %v", name, err)

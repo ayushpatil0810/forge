@@ -266,7 +266,9 @@ func (w *WizardState) PriceOut() float64 {
 }
 
 func (w *WizardState) Render(width int, styles Styles) string {
-	boxWidth := max(16, min(width-2, 78))
+	width = min(width, 80)
+	box := fitPanel(styles.BorderBox.Padding(1, 2), width)
+	columns := max(1, width-box.GetHorizontalFrameSize())
 
 	var sb strings.Builder
 	heading := "Welcome to Forge"
@@ -277,7 +279,7 @@ func (w *WizardState) Render(width int, styles Styles) string {
 	if step > 3 {
 		step = 3
 	}
-	title := styles.ActivityLabel.Bold(true).Render(fmt.Sprintf(" %s (Step %d/3) ", heading, step))
+	title := styles.UserPrompt.Render(fmt.Sprintf("%s (Step %d/3)", heading, step))
 	sb.WriteString(title + "\n\n")
 
 	switch w.Step {
@@ -290,7 +292,7 @@ func (w *WizardState) Render(width int, styles Styles) string {
 			}
 			line := fmt.Sprintf("%s%d. %s", prefix, i+1, w.ProviderDisplayName(p))
 			if i == w.ProviderIndex {
-				sb.WriteString(styles.UserPrompt.Render(line) + "\n")
+				sb.WriteString(styles.Selected.Render(line) + "\n")
 			} else {
 				sb.WriteString(styles.AssistantText.Render(line) + "\n")
 			}
@@ -306,11 +308,15 @@ func (w *WizardState) Render(width int, styles Styles) string {
 			sb.WriteString(styles.UserPrompt.Render("Press Enter to continue.") + "\n\n")
 		} else {
 			fmt.Fprintf(&sb, "Enter API Key for %s:\n\n", strings.ToUpper(p))
-			masked := strings.Repeat("•", min(len(w.KeyInput), max(8, boxWidth-12)))
+			mask := "•"
+			if isDumbTerminal() {
+				mask = "*"
+			}
+			masked := strings.Repeat(mask, min(len(w.KeyInput), max(1, columns-5)))
 			if masked == "" {
 				masked = "(paste key here)"
 			}
-			sb.WriteString(styles.BorderBox.Render("Key: "+masked) + "\n\n")
+			sb.WriteString(styles.Selected.Render("Key: "+masked) + "\n\n")
 			console := w.ProviderKeyConsole(p)
 			if console != "" {
 				sb.WriteString(styles.SystemInfo.Render("Get your API key at: "+console) + "\n")
@@ -356,7 +362,11 @@ func (w *WizardState) Render(width int, styles Styles) string {
 			if w.ActiveField == i {
 				prefix = "❯ "
 			}
-			sb.WriteString(truncateVisual(prefix+row, max(12, boxWidth-4)) + "\n")
+			row = truncateVisual(prefix+row, columns)
+			if w.ActiveField == i {
+				row = styles.Selected.Render(row)
+			}
+			sb.WriteString(row + "\n")
 		}
 		sb.WriteString("\n")
 
@@ -367,5 +377,5 @@ func (w *WizardState) Render(width int, styles Styles) string {
 
 	}
 
-	return styles.BorderBox.Width(boxWidth).MaxWidth(boxWidth+2).Padding(1, 2).Render(sb.String())
+	return box.Render(sb.String())
 }

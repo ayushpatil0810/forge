@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>Terminal-first AI coding agent | Forge</title>
+<meta name="description" content="Forge is a fast, robust, terminal-first AI coding agent engineered in Go.">
+<meta property="og:title" content="Forge">
+<meta property="og:description" content="Forge is a fast, robust, terminal-first AI coding agent engineered in Go."><!-- Set an absolute og:image URL after selecting the deployment domain. -->
+<link rel="icon" href="assets/forge-icon.svg" type="image/svg+xml">
+<link rel="alternate icon" href="assets/favicon.ico">
+<link rel="apple-touch-icon" href="assets/apple-touch-icon.png">
+<link rel="stylesheet" href="assets/tokens.css">
+<link rel="stylesheet" href="assets/typography.css">
+<link rel="stylesheet" href="style.css">
+<script src="theme.js">
+</script>
+</head>
+<body><a class="skip" href="#main">Skip to content</a>
+<header class="shell nav"><a href="index.html" aria-label="Forge home"><img class="logo logo-dark" src="assets/primary-dark.svg" alt="" width="124" height="44"><img class="logo logo-light" src="assets/primary-light.svg" alt="" width="124" height="44"></a>
+<nav aria-label="Main navigation"><a href="index.html#features">Features</a><a href="docs.html">Docs</a><a href="https://github.com/ayushpatil0810/forge">GitHub</a><select id="theme" aria-label="Color theme"><option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option></select>
+</nav>
+</header>
+<main id="main" tabindex="-1">
+<section class="shell hero">
+<div>
+<h1>Forge</h1>
+<p class="lead">Forge is a fast, robust, terminal-first AI coding agent engineered in Go.</p>
+<p>Explore codebases, edit files with diff previews, execute test suites and create atomic undo checkpoints.</p>
+<div class="actions"><a class="primary" href="#install">Get started</a><a class="secondary" href="https://github.com/ayushpatil0810/forge">View on GitHub</a>
+</div>
+</div>
+<section class="terminal" aria-label="Interactive terminal demonstration">
+<div class="terminal-head"><span>Forge terminal demo</span><span class="muted">Simulation</span>
+</div>
+<div class="demo-controls" role="group" aria-label="Demo scenario"><button data-demo="fix" aria-pressed="true">Fix tests</button><button data-demo="explore" aria-pressed="false">Explore</button><button data-demo="undo" aria-pressed="false">Undo</button>
+</div>
+<pre id="output" tabindex="0" aria-label="Demo output"><span class="accent">$ forge --demo</span>
+
+Ready. Select Run demo to begin.</pre>
+<div class="terminal-bottom"><button id="run" class="primary">Run demo</button><button id="reset">Reset</button><span id="demo-status" role="status">Ready</span>
+</div>
+</section>
+</section>
+<section class="shell section" id="features">
+<h2>Capabilities</h2>
+<div class="features">
+<article class="feature">
+<h3>Multi-provider</h3>
+<p>OpenAI, Anthropic, Gemini, Ollama and LM Studio. See provider verification status in the docs.</p>
+</article>
+<article class="feature">
+<h3>Autonomous fix loop</h3>
+<p>Run tests, inspect errors, apply targeted edits and verify the result.</p>
+</article>
+<article class="feature">
+<h3>Checkpoints & undo</h3>
+<p>Shadow Git snapshots support rollback without touching user commit history.</p>
+</article>
+<article class="feature">
+<h3>Permission policies</h3>
+<p>Choose ask, accept-edits or plan. YOLO requires explicit startup activation.</p>
+</article>
+<article class="feature">
+<h3>Terminal-native UI</h3>
+<p>Streaming output, syntax highlighting, unified diffs and semantic themes.</p>
+</article>
+<article class="feature">
+<h3>Headless mode</h3>
+<p>Scriptable runs with structured output, turn limits and standardized exit codes.</p>
+</article>
+</div>
+</section>
+<section class="shell section install" id="install">
+<div>
+<h2>Quickstart</h2>
+<p>Download a release archive or build with Go 1.27.4. On first launch, choose a provider and enter its model ID.</p><a href="https://github.com/ayushpatil0810/forge/releases/latest">Browse releases</a>
+</div>
+<div class="codebox">
+<div class="codehead">Build from source <button type="button" data-copy="install-code">Copy</button><span id="copy-status" class="copy-status" role="status"></span>
+</div>
+<pre id="install-code">git clone https://github.com/ayushpatil0810/forge.git
+cd forge
+go build ./cmd/forge
+./forge</pre>
+<p class="muted">Or run the deterministic demo: <code>forge --demo</code>
+</p>
+</div>
+</section>
+<section class="shell section last">
+<h2>Documentation</h2>
+<p>Providers, commands, permissions, checkpoints and headless workflows.</p><a class="secondary" href="docs.html">Read the docs</a>
+</section>
+</main>
+<footer class="shell footer"><span>Forge</span><a href="docs.html">Documentation</a><a href="https://github.com/ayushpatil0810/forge">GitHub</a>
+</footer>
+<script src="site.js" defer>
+</script>
+</body>
+</html>

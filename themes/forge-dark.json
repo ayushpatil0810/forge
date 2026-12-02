@@ -1,0 +1,20 @@
+{
+  "name": "forge-dark",
+  "is_dark": true,
+  "background": "#121212",
+  "surface": "#1C1D21",
+  "raised": "#24262B",
+  "foreground": "#F5F3EF",
+  "primary": "#FF7800",
+  "secondary": "#60A5FA",
+  "accent": "#FFA14A",
+  "muted": "#ADB2BC",
+  "error": "#F87171",
+  "success": "#4ADE80",
+  "warning": "#FACC15",
+  "border": "#41444D",
+  "checkpoint": "#C4B5FD",
+  "diff_added_bg": "#142D20",
+  "diff_removed_bg": "#351C20",
+  "glamour_style": "dark"
+}

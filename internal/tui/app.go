@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net/url"
 	"os"
-	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -16,7 +15,7 @@ import (
 	"github.com/charmbracelet/bubbles/viewport"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
-	"github.com/mattn/go-runewidth"
+	"github.com/charmbracelet/x/ansi"
 
 	"github.com/ayushpatil0810/forge/internal/agent"
 	"github.com/ayushpatil0810/forge/internal/config"
@@ -28,11 +27,9 @@ import (
 	"github.com/ayushpatil0810/forge/internal/tools"
 )
 
-var ansiRegex = regexp.MustCompile(`\x1b\[[0-9;]*[a-zA-Z]`)
-
 // StripANSI removes ANSI escape sequences from a string.
 func StripANSI(s string) string {
-	return ansiRegex.ReplaceAllString(s, "")
+	return ansi.Strip(s)
 }
 
 func isDumbTerminal() bool {
@@ -43,21 +40,7 @@ func truncateVisual(s string, maxWidth int) string {
 	if maxWidth <= 0 {
 		return ""
 	}
-	clean := StripANSI(s)
-	if runewidth.StringWidth(clean) <= maxWidth {
-		return s
-	}
-	var curWidth int
-	var truncated []rune
-	for _, r := range clean {
-		rw := runewidth.RuneWidth(r)
-		if curWidth+rw > maxWidth-3 {
-			break
-		}
-		truncated = append(truncated, r)
-		curWidth += rw
-	}
-	return string(truncated) + "..."
+	return ansi.Truncate(s, maxWidth, strings.Repeat(".", min(3, maxWidth-1)))
 }
 
 type sessionClosedMsg struct{}
@@ -108,6 +91,12 @@ type systemMessage struct {
 	text string
 }
 
+type checkpointMessage struct{ text string }
+
+func (c checkpointMessage) render(_ int, _ bool, styles Styles) string {
+	return styles.Checkpoint.Render(agent.RedactSecrets(c.text))
+}
+
 func (s systemMessage) render(_ int, _ bool, styles Styles) string {
 	return styles.SystemInfo.Render(agent.RedactSecrets(s.text))
 }
@@ -139,7 +128,6 @@ func (e errorCard) render(width int, _ bool, styles Styles) string {
 // Model is the Bubble Tea TUI state.
 type Model struct {
 	session  agent.Session
-	theme    Theme
 	styles   Styles
 	renderer *MarkdownRenderer
 
@@ -209,8 +197,7 @@ func formatTokenCount(n int) string {
 // New creates a new TUI model bound to a Session.
 func New(s agent.Session, theme Theme) Model {
 	ta := textarea.New()
-	ta.Placeholder = "Ask Forge a question or describe a change... (Enter to send, Alt+Enter for newline)"
-	ta.Focus()
+	ta.Placeholder = "Ask Forge a question or describe a change..."
 	sp := spinner.New()
 	if isDumbTerminal() {
 		ta.Prompt = "> "
@@ -220,10 +207,19 @@ func New(s agent.Session, theme Theme) Model {
 		sp.Spinner = spinner.Dot
 	}
 	ta.CharLimit = 16384
+	ta.ShowLineNumbers = false
+	styles := NewStyles(theme)
+	ta.FocusedStyle = textarea.Style{
+		Base: styles.AssistantText, Text: styles.AssistantText, Prompt: styles.UserPrompt,
+		Placeholder: styles.HelpText, CursorLine: styles.AssistantText, EndOfBuffer: styles.HelpText,
+	}
+	ta.BlurredStyle = ta.FocusedStyle
+	ta.BlurredStyle.Prompt = styles.HelpText
+	ta.Cursor.Style = styles.AssistantText
+	ta.Focus()
 	ta.SetWidth(80)
 	ta.SetHeight(3)
-	ta.ShowLineNumbers = false
-	sp.Style = NewStyles(theme).ActivityLabel
+	sp.Style = styles.ActivityLabel
 
 	var cu agent.ContextUsage
 	if s != nil {
@@ -233,9 +229,8 @@ func New(s agent.Session, theme Theme) Model {
 	m := Model{
 		session:       s,
 		contextUsage:  cu,
-		theme:         theme,
-		styles:        NewStyles(theme),
-		renderer:      NewMarkdownRenderer(theme.GlamourStyle, 80),
+		styles:        styles,
+		renderer:      newThemedMarkdownRenderer(theme),
 		textarea:      ta,
 		spinner:       sp,
 		activityLabel: "Ready",
@@ -536,10 +531,6 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	if m.sessionPicker != nil {
 		switch msg := msg.(type) {
-		case tea.WindowSizeMsg:
-			m.width = msg.Width
-			m.height = msg.Height
-			return m, nil
 		case tea.KeyMsg:
 			selectedID, done, cmd := m.sessionPicker.Update(msg)
 			if done {
@@ -566,16 +557,15 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
+		followTail := m.ready && m.viewport.AtBottom()
 		m.width = msg.Width
 		m.height = msg.Height
 		m.renderer.SetWidth(msg.Width - 4)
 
-		headerHeight := 1
-		statusBarHeight := 1
-		inputHeight := 5
-		viewportHeight := msg.Height - headerHeight - statusBarHeight - inputHeight
-		if viewportHeight < 3 {
-			viewportHeight = 3
+		inputHeight := min(3, max(1, msg.Height-2))
+		viewportHeight := max(1, msg.Height-inputHeight-1)
+		if msg.Height >= 20 {
+			viewportHeight = msg.Height - 7
 		}
 
 		if !m.ready {
@@ -586,8 +576,12 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.viewport.Height = viewportHeight
 		}
 
-		m.textarea.SetWidth(msg.Width - 2)
+		m.textarea.SetWidth(msg.Width)
+		m.textarea.SetHeight(inputHeight)
 		m.updateViewportContent()
+		if followTail && (len(m.items) > 0 || m.pendingApproval != nil || m.currentResponse != "") {
+			m.viewport.GotoBottom()
+		}
 
 	case tea.KeyMsg:
 		if m.pendingApproval != nil {
@@ -699,6 +693,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.textarea.Focus()
 				m.updateViewportContent()
 				return m, nil
+			case "up", "down", "pgup", "pgdown":
+				m.viewport, vpCmd = m.viewport.Update(msg)
+				return m, vpCmd
 			default:
 				return m, nil
 			}
@@ -1254,6 +1251,17 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.activityLabel = "Awaiting approval..."
 				m.textarea.Blur()
 				m.updateViewportContent()
+				m.viewport.GotoBottom()
+			}
+
+		case agent.EventCheckpointCreated:
+			if ev.Checkpt != nil && ev.Checkpt.ID != "" {
+				text := "Checkpoint created [" + ev.Checkpt.ID + "]"
+				if len(ev.Checkpt.Files) > 0 {
+					text += "\n" + strings.Join(ev.Checkpt.Files, "\n")
+				}
+				m.items = append(m.items, checkpointMessage{text: text})
+				m.updateViewportContent()
 			}
 
 		case agent.EventUsageUpdated:
@@ -1405,7 +1413,7 @@ func runCheckpointCommand(s agent.Session, input string) messageItem {
 			fmt.Fprintf(&sb, "• [%s] %s (%s)\n", cp.ID, cp.Message, cp.Timestamp.Format("15:04:05"))
 		}
 		sb.WriteString("\nUse /restore <id> or /undo to revert files.")
-		return systemMessage{text: sb.String()}
+		return checkpointMessage{text: sb.String()}
 	}
 
 	var target agent.CheckpointInfo
@@ -1431,82 +1439,10 @@ func runCheckpointCommand(s agent.Session, input string) messageItem {
 	}
 	if input == "/undo" {
 		_ = s.UncompactAfter(target.Timestamp)
-		return systemMessage{text: fmt.Sprintf("Restored workspace to checkpoint %s (%s)", info.ID, target.Message)}
+		return checkpointMessage{text: fmt.Sprintf("Restored workspace to checkpoint %s (%s)", info.ID, target.Message)}
 	}
 	_ = s.UncompactAfter(info.Timestamp)
-	return systemMessage{text: fmt.Sprintf("Restored workspace to checkpoint %s", info.ID)}
-}
-
-func renderWelcomeBanner(width int, version, provider, model, mode, branch string, styles Styles) string {
-	boxWidth := width - 4
-	if boxWidth < 20 {
-		boxWidth = 20
-	}
-	if width < 30 {
-		boxWidth = width - 2
-	}
-	if boxWidth < 10 {
-		boxWidth = 10
-	}
-
-	bullet := "• "
-	if isDumbTerminal() {
-		bullet = "* "
-	}
-
-	var title string
-	if width >= 70 {
-		banner := "   ___                            \n" +
-			"  / __\\___  _ __ __ _  ___        \n" +
-			" / _\\/ _ \\| '__/ _` |/ _ \\       \n" +
-			"/ / | (_) | | | (_| |  __/       \n" +
-			"\\/   \\___/|_|  \\__, |\\___|       \n" +
-			"               |___/              "
-		title = styles.UserPrompt.Bold(true).Render(banner)
-	} else {
-		title = styles.UserPrompt.Bold(true).Render("FORGE")
-	}
-
-	if version != "" {
-		title += " " + styles.SystemInfo.Render("v"+version)
-	}
-
-	if provider == "" {
-		provider = "Not selected"
-	}
-	if model == "" {
-		model = "Not selected"
-	}
-
-	var details []string
-	details = append(details, fmt.Sprintf("%sProvider: %s", bullet, styles.AssistantText.Bold(true).Render(agent.RedactSecrets(provider))))
-	details = append(details, fmt.Sprintf("%sModel:    %s", bullet, styles.AssistantText.Bold(true).Render(agent.RedactSecrets(model))))
-	details = append(details, fmt.Sprintf("%sMode:     %s", bullet, styles.AssistantText.Bold(true).Render(mode)))
-	if branch != "" {
-		details = append(details, fmt.Sprintf("%sBranch:   %s", bullet, styles.AssistantText.Bold(true).Render("git:"+branch)))
-	}
-
-	var tips string
-	if width < 60 {
-		tips = fmt.Sprintf(
-			"\n%s\n%s\n%s\n%s",
-			styles.SystemInfo.Render("Tab: mode"),
-			styles.SystemInfo.Render("Ctrl+O: tools"),
-			styles.SystemInfo.Render("Ctrl+C: quit"),
-			styles.SystemInfo.Render("/: commands"),
-		)
-	} else {
-		tips = fmt.Sprintf(
-			"\n%s  %s  %s\n%s",
-			styles.SystemInfo.Render("Tab: mode"),
-			styles.SystemInfo.Render("Ctrl+O: tools"),
-			styles.SystemInfo.Render("Ctrl+C: quit"),
-			styles.SystemInfo.Render("/: commands    /models: saved    /settings: edit"),
-		)
-	}
-
-	body := title + "\n\n" + strings.Join(details, "\n") + "\n" + tips
-	return styles.BorderBox.Width(boxWidth).Padding(0, 1).Render(body)
+	return checkpointMessage{text: fmt.Sprintf("Restored workspace to checkpoint %s", info.ID)}
 }
 
 func renderSecurityNotices(notices []string, styles Styles) string {
@@ -1531,7 +1467,7 @@ func (m *Model) updateViewportContent() {
 
 	if len(m.items) == 0 && m.currentResponse == "" && m.pendingApproval == nil {
 		modeStr := string(m.session.Mode())
-		banner := renderWelcomeBanner(renderWidth, m.version, m.providerName, m.modelName, modeStr, m.branch, m.styles)
+		banner := renderWelcomeBanner(renderWidth, m.viewport.Height, m.version, m.providerName, m.modelName, modeStr, m.branch, m.styles)
 		if notice := renderSecurityNotices(m.securityNotices, m.styles); notice != "" {
 			banner += "\n\n" + notice
 		}
@@ -1544,7 +1480,7 @@ func (m *Model) updateViewportContent() {
 		if i > 0 {
 			fullText.WriteString("\n\n")
 		}
-		fullText.WriteString(item.render(renderWidth, m.toolsExpanded, m.styles))
+		fullText.WriteString(ansi.Hardwrap(item.render(renderWidth, m.toolsExpanded, m.styles), renderWidth, false))
 	}
 
 	if m.currentResponse != "" {
@@ -1552,7 +1488,7 @@ func (m *Model) updateViewportContent() {
 			fullText.WriteString("\n\n")
 		}
 		rendered, _ := m.renderer.Render(m.currentResponse)
-		fullText.WriteString(rendered)
+		fullText.WriteString(ansi.Hardwrap(rendered, renderWidth, false))
 	}
 
 	if m.pendingApproval != nil {
@@ -1579,14 +1515,50 @@ func (m *Model) updateViewportContent() {
 }
 
 func (m Model) View() string {
+	width := max(1, m.width)
+	yolo := ""
+	if m.session != nil && m.session.Mode() == permission.ModeYOLO {
+		label := "YOLO"
+		if width >= 34 {
+			label = "[! YOLO: AUTO-APPROVE ENABLED]"
+		} else if width >= 8 {
+			label = "[! YOLO]"
+		}
+		yolo = m.styles.ErrorText.Render(truncateVisual(label, width))
+	}
+	modalHeight := m.height
+	if yolo != "" {
+		modalHeight--
+	}
+	var modal string
 	if m.wizard != nil {
-		return lipgloss.Place(m.width, m.height, lipgloss.Center, lipgloss.Center, m.wizard.Render(m.width, m.styles))
+		modal = m.wizard.Render(width, m.styles)
+	} else if m.modelPicker != nil {
+		modal = m.modelPicker.render(width, modalHeight, m.styles)
+	} else if m.sessionPicker != nil {
+		modal = m.sessionPicker.render(width, modalHeight, m.styles)
 	}
-	if m.modelPicker != nil {
-		return lipgloss.Place(m.width, m.height, lipgloss.Center, lipgloss.Center, m.modelPicker.render(m.width, m.height, m.styles))
-	}
-	if m.sessionPicker != nil {
-		return RenderPickerInPlace(m.sessionPicker, m.width, m.height, m.styles)
+	if modal != "" {
+		if modalHeight <= 0 {
+			return yolo
+		}
+		lines := strings.Split(modal, "\n")
+		start := 0
+		if len(lines) > modalHeight {
+			for i, line := range lines {
+				line = StripANSI(line)
+				if strings.Contains(line, "❯ ") || strings.Contains(line, "Key: ") {
+					start = min(max(0, i-modalHeight/2), len(lines)-modalHeight)
+					break
+				}
+			}
+		}
+		modal = lipgloss.Place(width, modalHeight, lipgloss.Center, lipgloss.Center,
+			lipgloss.NewStyle().MaxWidth(width).Render(strings.Join(lines[start:min(start+modalHeight, len(lines))], "\n")))
+		if yolo != "" {
+			return yolo + "\n" + modal
+		}
+		return modal
 	}
 
 	if !m.ready {
@@ -1618,14 +1590,11 @@ func (m Model) View() string {
 	}
 
 	var modeInfo string
-	if m.session.Mode() == permission.ModeYOLO {
-		if m.width < 60 {
-			modeInfo = m.styles.ToolCardError.Bold(true).Render("[! YOLO] ")
-		} else {
-			modeInfo = m.styles.ToolCardError.Bold(true).Render("[! YOLO: AUTO-APPROVE ENABLED] ")
-		}
-	} else {
+	if yolo == "" {
 		modeInfo = fmt.Sprintf("[%s] ", m.session.Mode())
+	}
+	if m.providerName == "mock" && m.modelName == "demo" {
+		modeInfo += "[Demo] "
 	}
 
 	branchInfo := ""
@@ -1661,15 +1630,31 @@ func (m Model) View() string {
 		}
 	}
 
-	if m.width > 0 && runewidth.StringWidth(StripANSI(status)) > m.width {
-		status = truncateVisual(status, m.width)
+	status = truncateVisual(status, width)
+	if yolo != "" {
+		room := width - lipgloss.Width(yolo) - 1
+		if room > 0 {
+			status = yolo + " " + truncateVisual(status, room)
+		} else {
+			status = yolo
+		}
 	}
 
 	viewport := m.viewport
 	input := m.textarea.View()
-	if menu := m.renderSlashMenu(); menu != "" {
-		viewport.Height = max(1, viewport.Height-strings.Count(menu, "\n")-1)
+	if menu := m.renderSlashMenu(); menu != "" && m.height >= 8 {
+		viewport.Height = max(0, viewport.Height-strings.Count(menu, "\n")-1)
+		viewport.SetYOffset(viewport.YOffset)
 		input = menu + "\n" + input
+	}
+	if m.height <= 1 {
+		if yolo != "" {
+			return yolo
+		}
+		return input
+	}
+	if m.height == 2 {
+		return status + "\n" + input
 	}
 	if m.height < 20 {
 		return fmt.Sprintf(
@@ -1693,17 +1678,15 @@ func (m Model) View() string {
 	if isDumbTerminal() {
 		help = strings.ReplaceAll(help, "·", "|")
 	}
-	if m.width > 0 && runewidth.StringWidth(StripANSI(help)) > m.width {
-		help = truncateVisual(help, m.width)
-	}
+	help = truncateVisual(help, width)
 
 	// One-time project-config notice. It stays on the first screen (empty
 	// transcript) and in the footer until the user sends a message.
 	if len(m.securityNotices) > 0 && len(m.items) == 0 {
-		help = m.styles.ToolCardError.Render("SEC-6: "+m.securityNotices[0]) + "\n" + help
+		help = m.styles.ToolCardError.Render(truncateVisual("SEC-6: "+agent.RedactSecrets(m.securityNotices[0]), width)) + "\n" + help
 	}
 	if m.auditWarning != "" {
-		help = m.styles.ToolCardError.Render(m.auditWarning) + "\n" + help
+		help = m.styles.ToolCardError.Render(truncateVisual(m.auditWarning, width)) + "\n" + help
 	}
 
 	return fmt.Sprintf(

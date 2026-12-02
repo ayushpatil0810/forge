@@ -1,17 +1,22 @@
 # Forge
 
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/branding/readme-dark.png">
+    <source media="(prefers-color-scheme: light)" srcset="assets/branding/readme-light.png">
+    <img alt="Forge" src="assets/branding/readme-light.png" width="100%">
+  </picture>
+</p>
+
+<p align="center">
+  <a href="https://github.com/ayushpatil0810/forge/releases"><img alt="Releases" src="https://img.shields.io/github/v/release/ayushpatil0810/forge?style=flat-square&amp;color=C44E00&amp;label=release"></a>
+  <a href="https://go.dev/"><img alt="Go" src="https://img.shields.io/badge/Go-00ADD8?style=flat-square&amp;logo=go&amp;logoColor=white"></a>
+  <a href="https://github.com/ayushpatil0810/forge/actions"><img alt="Actions" src="https://img.shields.io/badge/CI-actions-41444D?style=flat-square"></a>
+</p>
+
 **Forge** is a fast, robust, terminal-first AI coding agent engineered in Go.
 
 It gives developers an autonomous programming partner directly in the terminal—capable of exploring codebases, editing files with diff previews, executing test suites in autonomous fix loops, and providing atomic undo checkpoints.
-
-```
-   ___                            
-  / __\___  _ __ __ _  ___        
- / _\/ _ \| '__/ _` |/ _ \       
-/ / | (_) | | | (_| |  __/       
-\/   \___/|_|  \__, |\___|       
-               |___/              
-```
 
 ---
 
@@ -22,7 +27,7 @@ It gives developers an autonomous programming partner directly in the terminal�
 - **Autonomous Fix Loop**: Dispatches builds and test suites, isolates errors, inspects code, applies targeted edits, and re-verifies until tests pass.
 - **Safety First (`SEC-1`–`SEC-6`)**: Four permission policies (`ask`, `accept-edits`, `plan`, `yolo`), dangerous command interception, protected path enforcement (`.git/`, `.env*`, `.ssh/`), process-tree isolation, and zero project credentials.
 - **Interactive Terminal UI**: Bubble Tea TUI featuring live syntax rendering, colorized unified diff previews, real-time command streaming, and tool card toggling (`Ctrl+O`).
-- **Semantic Themes**: Built-in WCAG 2.1 compliant themes (`dark`, `light`, `catppuccin-mocha`, `tokyo-night`), auto background detection, and monochrome fallback (`NO_COLOR`, `TERM=dumb`).
+- **Semantic Themes**: Forge Dark and Forge Light, existing colorways, automatic background detection, and monochrome fallback. See [theme selection](themes/README.md).
 - **Scriptable Headless Mode**: Canonical `forge run "prompt"` with structured output (`--output text|json|stream-json`), turn limits, and standardized exit codes.
 - **Single Executable**: Release builds use `CGO_ENABLED=0` and package one `forge` executable per target. Download size varies by archive.
 

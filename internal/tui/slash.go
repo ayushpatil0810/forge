@@ -32,9 +32,9 @@ func (m Model) renderSlashMenu() string {
 	start := max(0, cursor-rows+1)
 	for i := start; i < min(start+rows, len(choices)); i++ {
 		if i == cursor {
-			sb.WriteString(m.styles.UserPrompt.Render("❯ " + choices[i]))
+			sb.WriteString(m.styles.Selected.Render(truncateVisual("❯ "+choices[i], m.width)))
 		} else {
-			sb.WriteString("  " + choices[i])
+			sb.WriteString(truncateVisual("  "+choices[i], m.width))
 		}
 		sb.WriteByte('\n')
 	}

@@ -1,0 +1,63 @@
+:root {
+  --forge-brand-orange: #FF7800;
+  --forge-brand-carbon: #121212;
+  --forge-brand-gunmetal: #24262B;
+  --forge-brand-warm-white: #F5F3EF;
+  --forge-brand-ember: #C44E00;
+  --forge-brand-molten: #FFA14A;
+  --forge-orange-50: #FFF4E8;
+  --forge-orange-100: #FFE5CC;
+  --forge-orange-200: #FFCC99;
+  --forge-orange-300: #FFB366;
+  --forge-orange-400: #FF9933;
+  --forge-orange-500: #FF7800;
+  --forge-orange-600: #E06400;
+  --forge-orange-700: #C44E00;
+  --forge-orange-800: #943B00;
+  --forge-orange-900: #622700;
+  --forge-orange-950: #361500;
+}
+[data-theme="dark"] {
+  --forge-background: #121212;
+  --forge-surface: #1C1D21;
+  --forge-surface-raised: #24262B;
+  --forge-text: #F5F3EF;
+  --forge-muted: #ADB2BC;
+  --forge-border: #41444D;
+  --forge-focus: #FF7800;
+  --forge-success: #4ADE80;
+  --forge-error: #F87171;
+  --forge-warning: #FACC15;
+  --forge-info: #60A5FA;
+  --forge-checkpoint: #C4B5FD;
+  --forge-diff-added-bg: #142D20;
+  --forge-diff-removed-bg: #351C20;
+  --forge-syntax-keyword: #C4B5FD;
+  --forge-syntax-string: #4ADE80;
+  --forge-syntax-number: #FFA14A;
+  --forge-syntax-function: #60A5FA;
+  --forge-syntax-comment: #ADB2BC;
+  --forge-syntax-operator: #F5F3EF;
+}
+[data-theme="light"] {
+  --forge-background: #F5F3EF;
+  --forge-surface: #FFFFFF;
+  --forge-surface-raised: #E9E7E3;
+  --forge-text: #121212;
+  --forge-muted: #555B65;
+  --forge-border: #777B82;
+  --forge-focus: #A84300;
+  --forge-success: #166534;
+  --forge-error: #B91C1C;
+  --forge-warning: #854D0E;
+  --forge-info: #1D4ED8;
+  --forge-checkpoint: #6D28D9;
+  --forge-diff-added-bg: #DCFCE7;
+  --forge-diff-removed-bg: #FEE2E2;
+  --forge-syntax-keyword: #6D28D9;
+  --forge-syntax-string: #166534;
+  --forge-syntax-number: #943B00;
+  --forge-syntax-function: #1D4ED8;
+  --forge-syntax-comment: #555B65;
+  --forge-syntax-operator: #121212;
+}

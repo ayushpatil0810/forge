@@ -134,7 +134,7 @@ func newRootCmd() *cobra.Command {
 	cmd.PersistentFlags().StringVar(&modelFlag, "model", "", "model ID to use (overrides config)")
 	cmd.PersistentFlags().StringVar(&baseURLFlag, "base-url", "", "custom API base URL (e.g. for Ollama http://localhost:11434/v1)")
 	cmd.PersistentFlags().StringVar(&shellFlag, "shell", "", "shell to use for command execution (e.g. pwsh, powershell.exe, bash)")
-	cmd.PersistentFlags().StringVar(&themeFlag, "theme", "", "color theme: dark, light, catppuccin-mocha, tokyo-night, auto, monochrome")
+	cmd.PersistentFlags().StringVar(&themeFlag, "theme", "", "color theme: forge-dark, forge-light, dark, light, catppuccin-mocha, tokyo-night, auto, monochrome")
 	cmd.PersistentFlags().StringVar(&resumeFlag, "resume", "", "resume a previous session by ID (or open picker if omitted)")
 	cmd.PersistentFlags().Lookup("resume").NoOptDefVal = "last"
 	cmd.PersistentFlags().BoolVar(&noSessionFlag, "no-session", false, "ephemeral run without persisting session to SQLite")
@@ -1223,6 +1223,9 @@ eventLoop:
 }
 
 func runInteractive(ctx context.Context) error {
+	if !stopAfterSystemPrompt && !term.IsTerminal(int(os.Stdout.Fd())) {
+		return ExitCodeError{Code: 2, Err: errors.New("interactive Forge requires a terminal; use forge run with a prompt for redirected output")}
+	}
 	cfg, err := config.Load(config.LoadOptions{
 		WorkspaceRoot:        rootFlag,
 		Provider:             providerFlag,
@@ -1493,8 +1496,7 @@ func runInteractive(ctx context.Context) error {
 
 	th, err := tui.LoadTheme(cfg.Theme)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "Warning: %v (falling back to dark)\n", err)
-		th = tui.DarkTheme()
+		fmt.Fprintf(os.Stderr, "Warning: %v (falling back to Forge Dark)\n", err)
 	}
 	m := tui.New(s, th)
 	m.SetSecurityNotices(cfg.Warnings)

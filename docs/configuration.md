@@ -33,7 +33,7 @@ Every configuration option supported by Forge:
 | `max_tokens` | `integer` | `4096` | `FORGE_MAX_TOKENS` | `--max-tokens` | Maximum token generation limit per model request. |
 | `permission_mode` | `string` | `"ask"` | `FORGE_PERMISSION_MODE` | `--mode` | Default permission policy: `ask`, `accept-edits`, `plan`, or `yolo`. |
 | `workspace_root` | `string` | `"."` | `FORGE_WORKSPACE_ROOT` | `--root` | Path to the workspace root directory. |
-| `theme` | `string` | `"dark"` | `FORGE_THEME` | `--theme` | TUI color theme: `dark`, `light`, `catppuccin-mocha`, `tokyo-night`, or `auto`. |
+| `theme` | `string` | `"forge-dark"` | `FORGE_THEME` | `--theme` | TUI color theme. See [built-in themes](../themes/README.md). |
 | `system_prompt` | `string` | `""` | `FORGE_SYSTEM_PROMPT` | `--system-prompt` | Additional instructions appended after the built security prompt. They never replace the base prompt (SEC-1, shell guidance, and the project-guidance block). |
 | `shell` | `string` | *(auto-detected)* | `FORGE_SHELL` | `--shell` | Host shell executable (`pwsh`, `powershell.exe`, `cmd.exe`, `bash`, `zsh`, `sh`). |
 | `bash.env_allow` | `string[]` | *(none)* | - | - | User-config-only names that bash may keep even when they look like credentials. Project config cannot set this. |
@@ -93,7 +93,7 @@ Example output:
   "max_tokens": 4096,
   "permission_mode": "ask",
   "workspace_root": "D:\\Code\\forge",
-  "theme": "dark",
+  "theme": "forge-dark",
   "shell": "powershell.exe"
 }
 ```

@@ -106,13 +106,15 @@ func (m *Model) editSavedModel(choice savedModel, settings bool) {
 }
 
 func (p *modelPicker) render(width, height int, styles Styles) string {
-	boxWidth := max(16, min(width-2, 78))
+	width = min(width, 80)
+	box := fitPanel(styles.BorderBox.Padding(1, 2), width)
+	columns := max(1, width-box.GetHorizontalFrameSize())
 	title, action := "Saved models", "use model"
 	if p.settings {
 		title, action = "Settings · models and credentials", "edit model"
 	}
 	var sb strings.Builder
-	sb.WriteString(styles.ActivityLabel.Bold(true).Render(truncateVisual(title, boxWidth-4)) + "\n\n")
+	sb.WriteString(styles.UserPrompt.Render(truncateVisual(title, columns)) + "\n\n")
 	if len(p.models) == 0 {
 		sb.WriteString("No models saved yet.\n")
 	}
@@ -128,14 +130,14 @@ func (p *modelPicker) render(width, height int, styles Styles) string {
 			}
 		}
 		if i == p.cursor {
-			sb.WriteString(styles.UserPrompt.Render(truncateVisual("❯ "+label, boxWidth-4)) + "\n")
+			sb.WriteString(styles.Selected.Render(truncateVisual("❯ "+label, columns)) + "\n")
 		} else {
-			sb.WriteString(truncateVisual("  "+label, boxWidth-4) + "\n")
+			sb.WriteString(styles.AssistantText.Render(truncateVisual("  "+label, columns)) + "\n")
 		}
 	}
 	if p.err != "" {
 		sb.WriteString("\n" + styles.ErrorText.Render(p.err) + "\n")
 	}
 	sb.WriteString("\n↑/↓: move · Enter: " + action + " · Esc: cancel")
-	return styles.BorderBox.Width(boxWidth).MaxWidth(boxWidth+2).Padding(1, 2).Render(sb.String())
+	return box.Render(sb.String())
 }

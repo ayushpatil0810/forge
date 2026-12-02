@@ -1,22 +1,22 @@
-╭────────────────────────────────────────────────────────╮  
-│ FORGE v0.1.0                                           │  
-│                                                        │  
-│ • Provider: openai                                     │  
-│ • Model:    gpt-4o                                     │  
-│ • Mode:                                                │  
-│ • Branch:   git:main                                   │  
-│                                                        │  
-│ Tab: mode  Ctrl+O: tools  Ctrl+C: quit                 │  
-│ /: commands    /models: saved    /settings: edit       │  
-╰────────────────────────────────────────────────────────╯  
-                                                            
-                                                            
-                                                            
-                                                            
-                                                            
-                                                            
+╭──────────────────────────────────────────────────────────╮
+│       \  |  /                                            │
+│        \ | /                                             │
+│         \|/                                              │
+│   __________________                                     │
+│   \                /    Forge                            │
+│    \_____  >  ____/                                      │
+│          )   (                                           │
+│         /     \                                          │
+│        /_______\                                         │
+│ v0.1.0                                                   │
+│                                                          │
+│ Provider: openai                                         │
+│ Model:    gpt-4o                                         │
+│ Mode:                                                    │
+╰──────────────────────────────────────────────────────────╯
+
 [] gpt-4o · ctx ? · 0/0
-❯ Ask Forge a question or describe a change... (Enter to  
-❯ send, Alt+Enter for newline)                            
-❯                                                         
+❯ Ask Forge a question or describe a change...
+❯
+❯
 Enter: send · Alt+Enter: newline · Tab: mode · Esc: cance...
