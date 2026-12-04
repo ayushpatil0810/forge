@@ -1,22 +1,22 @@
-╭──────────────────────────────────────────────────────────╮
-│       \  |  /                                            │
-│        \ | /                                             │
-│         \|/                                              │
-│   __________________                                     │
-│   \                /    Forge                            │
-│    \_____  >  ____/                                      │
-│          )   (                                           │
-│         /     \                                          │
-│        /_______\                                         │
-│ v0.1.0                                                   │
-│                                                          │
-│ Provider: openai                                         │
-│ Model:    gpt-4o                                         │
-│ Mode:                                                    │
-╰──────────────────────────────────────────────────────────╯
+   -==================================
+    .=============.  ===============-
+       =============   .===========.     Forge
+               =====   -====
+           -=====================
+v0.1.0
 
-[] gpt-4o · ctx ? · 0/0
-❯ Ask Forge a question or describe a change...
+Describe a task, or press Ctrl+K to explore commands.
+
+
+
+
+
+
+
+
+
+Ready · [openai/gpt-4o] [ask] ctx ?
+❯ Ask Forge or type / for commands
 ❯
 ❯
-Enter: send · Alt+Enter: newline · Tab: mode · Esc: cance...
+Ctrl+K commands · Enter send · Ctrl+J newline · Ctrl+O: e...

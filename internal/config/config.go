@@ -919,13 +919,61 @@ func saveUserModel(provider, model, baseURL string, edits *UserModelEntry) error
 	}
 	modelsMap[key] = modelEntry
 	raw["models"] = modelsMap
+	return writeUserConfig(path, raw)
+}
 
+// RemoveUserModel removes a saved choice while preserving the configured default.
+func RemoveUserModel(provider, model string) error {
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return fmt.Errorf("home directory is not available")
+	}
+	path := filepath.Join(home, ".forge", "config.json")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	var cfg Config
+	if err := json.Unmarshal(data, &cfg); err != nil {
+		return err
+	}
+	key := ModelKey(provider, model)
+	if key == ModelKey(cfg.Provider, cfg.Model) {
+		return fmt.Errorf("choose another default model before removing this model")
+	}
+	var models map[string]json.RawMessage
+	if err := json.Unmarshal(raw["models"], &models); err != nil {
+		return fmt.Errorf("reading saved models: %w", err)
+	}
+	before := len(models)
+	for saved := range models {
+		kind, id, _ := strings.Cut(saved, "/")
+		if ModelKey(kind, id) == key {
+			delete(models, saved)
+		}
+	}
+	if len(models) == before {
+		return fmt.Errorf("this model is not saved in user configuration")
+	}
+	modified, err := json.Marshal(models)
+	if err != nil {
+		return err
+	}
+	raw["models"] = modified
+	return writeUserConfig(path, raw)
+}
+
+func writeUserConfig(path string, raw any) error {
 	out, err := json.MarshalIndent(raw, "", "  ")
 	if err != nil {
 		return err
 	}
 	out = append(out, '\n')
-	tmp, err := os.CreateTemp(dir, ".config-*")
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".config-*")
 	if err != nil {
 		return err
 	}

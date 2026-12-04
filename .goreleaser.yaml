@@ -33,8 +33,8 @@ archives:
     files:
       - LICENSE
       - README.md
-      - docs/SPEC.md
-      - docs/configuration.md
+      - docs/*.md
+      - docs/demo/demo.gif
       - assets/branding/readme-dark.png
       - assets/branding/readme-light.png
       - themes/README.md

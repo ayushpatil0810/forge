@@ -16,6 +16,7 @@ import (
 )
 
 func TestForgeBannerAndStatusOnResize(t *testing.T) {
+	t.Setenv("TERM", "dumb")
 	s := agent.NewLocal(agent.Config{Provider: mock.New()})
 	defer s.Close()
 	th, err := tui.LoadTheme("forge-dark")
@@ -27,8 +28,9 @@ func TestForgeBannerAndStatusOnResize(t *testing.T) {
 		w, h int
 		mark string
 	}{
-		{4, 24, ""}, {5, 24, "Forge"}, {19, 24, "| /"}, {30, 24, "|  /"},
-		{40, 24, "|  /"}, {70, 24, "|  /"}, {80, 10, "| /"}, {80, 4, "Forge"},
+		{4, 24, ""}, {5, 24, "Forge"}, {19, 24, "Forge"}, {40, 24, "Forge"},
+		{70, 24, ".===========.     Forge"}, {80, 10, "Forge"}, {120, 10, "Forge"},
+		{120, 18, ".===========.     Forge"}, {120, 24, "===-==. -========."},
 	} {
 		t.Run(fmt.Sprintf("%dx%d", size.w, size.h), func(t *testing.T) {
 			model, _ := m.Update(tea.WindowSizeMsg{Width: size.w, Height: size.h})
@@ -78,6 +80,7 @@ func TestForgeApprovalAndCheckpointShowEngineData(t *testing.T) {
 			Diff: "-旧\n+新", IsProtected: true,
 		},
 	})
+	model, _ = model.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("e")})
 	view := tui.StripANSI(model.View())
 	for _, want := range []string{"chk_from_event", "call_from_event", "src/界.go", "-旧", "+新", "Protected path", "[Esc] Cancel"} {
 		if !strings.Contains(view, want) {

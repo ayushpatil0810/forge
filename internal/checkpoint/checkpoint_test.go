@@ -12,8 +12,53 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ayushpatil0810/forge/internal/agent"
 	"github.com/ayushpatil0810/forge/internal/checkpoint"
 )
+
+func TestRestorePreviewRejectsChangesAfterReview(t *testing.T) {
+	ctx := context.Background()
+	workspace := t.TempDir()
+	path := filepath.Join(workspace, "note.txt")
+	write := func(text string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("original")
+	manager, err := checkpoint.New(workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cp, err := manager.Create(ctx, "before editing")
+	if err != nil {
+		t.Fatal(err)
+	}
+	write("reviewed")
+	previewer := manager.AsCheckpointer().(agent.CheckpointPreviewer)
+	preview, err := previewer.PreviewRestore(ctx, cp.ID)
+	if err != nil || len(preview.Files) != 1 || preview.Files[0] != "M  note.txt" {
+		t.Fatalf("unexpected preview: %+v, %v", preview, err)
+	}
+	write("changed after review")
+	if _, err := previewer.RestorePreview(ctx, preview); err == nil || !strings.Contains(err.Error(), "after preview") {
+		t.Fatalf("stale preview was accepted: %v", err)
+	}
+	if got, err := os.ReadFile(path); err != nil || string(got) != "changed after review" {
+		t.Fatalf("stale restore changed the file: %q, %v", got, err)
+	}
+	preview, err = previewer.PreviewRestore(ctx, cp.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := previewer.RestorePreview(ctx, preview); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(path); err != nil || string(got) != "original" {
+		t.Fatalf("confirmed restore failed: %q, %v", got, err)
+	}
+}
 
 func TestRoundTripRestore(t *testing.T) {
 	ws := t.TempDir()

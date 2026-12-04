@@ -1,14 +1,16 @@
 package tui
 
 import (
+	"context"
 	"fmt"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 
-	"github.com/ayushpatil0810/forge/internal/agent"
 	"github.com/ayushpatil0810/forge/internal/credentials"
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/x/ansi"
 )
 
 type wizardStep int
@@ -33,9 +35,13 @@ type WizardState struct {
 	ActiveField        int
 	StatusMsg          string
 	settings           bool
+	advanced           bool
+	keyAvailable       bool
 	initialProvider    string
-	initialEndpoint    string
 	removeKey          bool
+	discoveryCancel    context.CancelFunc
+	discoveryRequest   int
+	discovered         []string
 }
 
 func NewWizardState() *WizardState {
@@ -90,9 +96,25 @@ func (w *WizardState) Update(msg tea.Msg) (bool, tea.Cmd) {
 		return false, nil
 	}
 
-	if keyMsg.String() == "esc" {
-		// User aborted wizard
+	if keyMsg.Type == tea.KeyCtrlC {
 		return true, nil
+	}
+	if keyMsg.Type == tea.KeyEsc {
+		w.cancelDiscovery()
+		w.StatusMsg = ""
+		switch w.Step {
+		case wizardStepModel:
+			w.Step = wizardStepProvider
+			if !isLocalProvider(w.CurrentProvider()) {
+				w.Step = wizardStepKey
+			}
+		case wizardStepKey:
+			w.KeyInput = ""
+			w.Step = wizardStepProvider
+		default:
+			return true, nil
+		}
+		return false, nil
 	}
 
 	// When typing API key in Step 2, capture all printable runes and control keys directly
@@ -104,13 +126,14 @@ func (w *WizardState) Update(msg tea.Msg) (bool, tea.Cmd) {
 		switch keyMsg.String() {
 		case "backspace":
 			if len(w.KeyInput) > 0 {
-				w.KeyInput = w.KeyInput[:len(w.KeyInput)-1]
+				runes := []rune(w.KeyInput)
+				w.KeyInput = string(runes[:len(runes)-1])
 			}
 			return false, nil
 		case "enter":
 			if p != "ollama" && p != "lmstudio" {
 				if strings.TrimSpace(w.KeyInput) == "" {
-					if !w.providerHasKey(p) {
+					if !w.providerHasKey(p) && p != "openai" {
 						w.StatusMsg = "Enter an API key to continue."
 						return false, nil
 					}
@@ -139,14 +162,15 @@ func (w *WizardState) Update(msg tea.Msg) (bool, tea.Cmd) {
 				w.StatusMsg = "Could not remove stored credentials. Check the OS keychain and try again."
 			} else {
 				w.KeyInput = ""
+				w.keyAvailable = w.providerHasKey(p)
 				w.StatusMsg = "Stored credentials removed. Running sessions and environment keys may still be active."
 			}
 			return false, nil
 		default:
 			if p != "ollama" && p != "lmstudio" {
-				runes := keyMsg.Runes
-				if len(runes) > 0 {
-					w.KeyInput += string(runes)
+				value := w.KeyInput + strings.TrimSpace(StripANSI(string(keyMsg.Runes)))
+				if len(value) <= 8192 {
+					w.KeyInput = value
 				}
 			}
 			return false, nil
@@ -155,12 +179,43 @@ func (w *WizardState) Update(msg tea.Msg) (bool, tea.Cmd) {
 
 	if w.Step == wizardStepModel {
 		fields := []*string{&w.ModelInput, &w.ContextWindowInput, &w.PriceInInput, &w.PriceOutInput, &w.BaseURLInput}
+		if w.ActiveField == 4 && (keyMsg.Type == tea.KeyBackspace || len(keyMsg.Runes) > 0) {
+			w.cancelDiscovery()
+			w.discovered = nil
+		}
 		switch keyMsg.String() {
-		case "tab":
-			w.ActiveField = (w.ActiveField + 1) % len(fields)
-			return false, nil
-		case "shift+tab":
-			w.ActiveField = (w.ActiveField + len(fields) - 1) % len(fields)
+		case "ctrl+l":
+			return false, w.discoverModels()
+		case "up", "down":
+			if w.ActiveField == 0 && len(w.discovered) > 0 {
+				index := slices.Index(w.discovered, w.ModelInput)
+				if keyMsg.Type == tea.KeyUp {
+					index = max(0, index-1)
+				} else {
+					index = min(index+1, len(w.discovered)-1)
+				}
+				w.ModelInput = w.discovered[index]
+			}
+		case "ctrl+u":
+			if w.ActiveField == 4 {
+				w.cancelDiscovery()
+				w.discovered = nil
+			}
+			*fields[w.ActiveField] = ""
+			w.StatusMsg = ""
+		case "ctrl+a":
+			w.advanced = !w.advanced
+			if !w.advanced && w.ActiveField != 4 {
+				w.ActiveField = 0
+			}
+		case "tab", "shift+tab":
+			if !w.advanced {
+				w.ActiveField = 4 - w.ActiveField
+			} else if keyMsg.Type == tea.KeyTab {
+				w.ActiveField = (w.ActiveField + 1) % len(fields)
+			} else {
+				w.ActiveField = (w.ActiveField + len(fields) - 1) % len(fields)
+			}
 			return false, nil
 		case "backspace":
 			field := fields[w.ActiveField]
@@ -176,14 +231,14 @@ func (w *WizardState) Update(msg tea.Msg) (bool, tea.Cmd) {
 			}
 			if cw := strings.TrimSpace(w.ContextWindowInput); cw != "" && w.ContextWindow() <= 0 {
 				w.StatusMsg = "Enter a positive whole number for context window, or leave it blank."
-				w.ActiveField = 1
+				w.advanced, w.ActiveField = true, 1
 				return false, nil
 			}
 			for i, input := range []string{w.PriceInInput, w.PriceOutInput} {
 				if input = strings.TrimSpace(input); input != "" {
 					if price, err := strconv.ParseFloat(input, 64); err != nil || price <= 0 || math.IsNaN(price) || math.IsInf(price, 0) {
 						w.StatusMsg = "Enter a positive price or leave the field blank."
-						w.ActiveField = i + 2
+						w.advanced, w.ActiveField = true, i+2
 						return false, nil
 					}
 				}
@@ -192,7 +247,11 @@ func (w *WizardState) Update(msg tea.Msg) (bool, tea.Cmd) {
 			return true, nil
 		default:
 			if len(keyMsg.Runes) > 0 {
-				*fields[w.ActiveField] += string(keyMsg.Runes)
+				field := fields[w.ActiveField]
+				value := *field + strings.TrimSpace(StripANSI(string(keyMsg.Runes)))
+				if len(value) <= 4096 {
+					*field = value
+				}
 				w.StatusMsg = ""
 			}
 		}
@@ -228,10 +287,18 @@ func (w *WizardState) Update(msg tea.Msg) (bool, tea.Cmd) {
 		switch w.Step {
 		case wizardStepProvider:
 			p := w.CurrentProvider()
-			if p == w.initialProvider {
-				w.BaseURLInput = w.initialEndpoint
+			if p != w.initialProvider {
+				w.ModelInput, w.BaseURLInput = "", ""
+				w.ContextWindowInput, w.PriceInInput, w.PriceOutInput = "", "", ""
+				w.discovered = nil
+				w.initialProvider = p
 			}
 			w.Step = wizardStepKey
+			if isLocalProvider(p) {
+				w.Step = wizardStepModel
+				return false, w.discoverModels()
+			}
+			w.keyAvailable = w.providerHasKey(p)
 		}
 	}
 
@@ -297,7 +364,7 @@ func (w *WizardState) Render(width int, styles Styles) string {
 				sb.WriteString(styles.AssistantText.Render(line) + "\n")
 			}
 		}
-		sb.WriteString("\n" + styles.SystemInfo.Render("No environment variable is required. The key is saved in your OS keychain."))
+		sb.WriteString("\n" + styles.SystemInfo.Render("Choose cloud credentials or a local model server."))
 		sb.WriteString("\n" + styles.SystemInfo.Render("[Esc: Skip and enter the terminal]"))
 
 	case wizardStepKey:
@@ -325,8 +392,14 @@ func (w *WizardState) Render(width int, styles Styles) string {
 			if w.StatusMsg != "" {
 				sb.WriteString(styles.ErrorText.Render(w.StatusMsg) + "\n\n")
 			}
-			sb.WriteString("If a credential is already configured, leave the field blank.\n")
-			sb.WriteString(styles.UserPrompt.Render("Enter: continue · Esc: cancel"))
+			if w.keyAvailable {
+				sb.WriteString("Credential detected. Leave the field blank to use it.\n")
+			} else if p == "openai" {
+				sb.WriteString("Paste an API key, or continue to set a keyless custom endpoint.\n")
+			} else {
+				sb.WriteString("Paste a provider key to continue.\n")
+			}
+			sb.WriteString(styles.UserPrompt.Render("Enter continue · Esc providers"))
 			if w.settings {
 				sb.WriteString(" · Ctrl+D: remove stored key")
 			}
@@ -336,28 +409,31 @@ func (w *WizardState) Render(width int, styles Styles) string {
 		p := w.CurrentProvider()
 		fmt.Fprintf(&sb, "Enter model configuration for %s:\n\n", strings.ToUpper(p))
 
-		mShown := agent.RedactSecrets(w.ModelInput)
+		mShown := agentText(w.ModelInput)
 		if mShown == "" {
 			mShown = "(type model ID)"
 		}
-		cwShown := w.ContextWindowInput
+		cwShown := agentText(w.ContextWindowInput)
 		if cwShown == "" {
 			cwShown = "(optional, e.g. 128000)"
 		}
-		piShown := w.PriceInInput
+		piShown := agentText(w.PriceInInput)
 		if piShown == "" {
 			piShown = "(optional, e.g. 2.50)"
 		}
-		poShown := w.PriceOutInput
+		poShown := agentText(w.PriceOutInput)
 		if poShown == "" {
 			poShown = "(optional, e.g. 10.00)"
 		}
 
-		endpoint := agent.RedactSecrets(w.BaseURLInput)
+		endpoint := agentText(w.BaseURLInput)
 		if endpoint == "" {
 			endpoint = "(provider endpoint)"
 		}
 		for i, row := range []string{"Model ID: " + mShown, "Context window: " + cwShown, "Input price ($/M): " + piShown, "Output price ($/M): " + poShown, "Endpoint: " + endpoint} {
+			if !w.advanced && i != 0 && i != 4 {
+				continue
+			}
 			prefix := "  "
 			if w.ActiveField == i {
 				prefix = "❯ "
@@ -371,11 +447,40 @@ func (w *WizardState) Render(width int, styles Styles) string {
 		sb.WriteString("\n")
 
 		if w.StatusMsg != "" {
-			sb.WriteString(styles.ErrorText.Render(w.StatusMsg) + "\n\n")
+			sb.WriteString(styles.SystemInfo.Render(ansi.Wrap(w.StatusMsg, columns, "")) + "\n")
 		}
-		sb.WriteString(styles.UserPrompt.Render("Enter: save and use · Tab: next field · Esc: cancel"))
+		sb.WriteString("Ctrl+L test / discover · ↑/↓ browse found models\n")
+		sb.WriteString(styles.UserPrompt.Render("Enter save and use · Tab next · Ctrl+A advanced · Esc back"))
 
 	}
 
 	return box.Render(sb.String())
+}
+
+func (w *WizardState) cancelDiscovery() {
+	w.discoveryRequest++
+	if w.discoveryCancel != nil {
+		w.discoveryCancel()
+		w.discoveryCancel = nil
+	}
+}
+
+func (w *WizardState) applyDiscovery(result modelDiscoveryMsg) {
+	w.discoveryCancel = nil
+	if result.err != nil {
+		w.StatusMsg = result.err.Error()
+		return
+	}
+	w.discovered = result.models
+	if len(w.discovered) == 0 {
+		w.StatusMsg = "Connection verified. The endpoint reported no usable models."
+		if isLocalProvider(w.CurrentProvider()) {
+			w.StatusMsg = "Server reachable. Install or load a model, then press Ctrl+L."
+		}
+		return
+	}
+	if w.ModelInput == "" {
+		w.ModelInput = w.discovered[0]
+	}
+	w.StatusMsg = fmt.Sprintf("Connection verified · %d models reported", len(w.discovered))
 }

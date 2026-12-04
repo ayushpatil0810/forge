@@ -3,21 +3,22 @@ package agent
 type EventType string
 
 const (
-	EventTokenDelta          EventType = "TokenDelta"
-	EventThinkingDelta       EventType = "ThinkingDelta"
-	EventToolStarted         EventType = "ToolStarted"
-	EventToolOutputDelta     EventType = "ToolOutputDelta"
-	EventToolFinished        EventType = "ToolFinished"
-	EventApprovalRequested   EventType = "ApprovalRequested"
-	EventCheckpointCreated   EventType = "CheckpointCreated"
-	EventUsageUpdated        EventType = "UsageUpdated"
-	EventRetryScheduled      EventType = "RetryScheduled"
-	EventError               EventType = "Error"
-	EventNotice              EventType = "Notice"
-	EventCompactionStarted   EventType = "CompactionStarted"
-	EventCompactionFinished  EventType = "CompactionFinished"
-	EventContextUsageUpdated EventType = "ContextUsageUpdated"
-	EventDone                EventType = "Done"
+	EventTokenDelta           EventType = "TokenDelta"
+	EventThinkingDelta        EventType = "ThinkingDelta"
+	EventToolStarted          EventType = "ToolStarted"
+	EventToolOutputDelta      EventType = "ToolOutputDelta"
+	EventToolFinished         EventType = "ToolFinished"
+	EventApprovalRequested    EventType = "ApprovalRequested"
+	EventCheckpointCreated    EventType = "CheckpointCreated"
+	EventUsageUpdated         EventType = "UsageUpdated"
+	EventRetryScheduled       EventType = "RetryScheduled"
+	EventError                EventType = "Error"
+	EventNotice               EventType = "Notice"
+	EventCompactionStarted    EventType = "CompactionStarted"
+	EventCompactionFinished   EventType = "CompactionFinished"
+	EventManualCompactionDone EventType = "ManualCompactionDone"
+	EventContextUsageUpdated  EventType = "ContextUsageUpdated"
+	EventDone                 EventType = "Done"
 )
 
 type ToolStatus string

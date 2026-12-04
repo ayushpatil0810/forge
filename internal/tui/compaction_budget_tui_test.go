@@ -4,6 +4,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ayushpatil0810/forge/internal/agent"
 	"github.com/ayushpatil0810/forge/internal/config"
@@ -212,7 +213,7 @@ func TestTUI_Command_Compact(t *testing.T) {
 	m = newM.(Model)
 
 	m.textarea.SetValue("/compact focus on bug fixes")
-	newM, _ = m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	newM, cmd := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
 	m = newM.(Model)
 
 	if m.activityLabel != "Compacting context..." {
@@ -222,7 +223,7 @@ func TestTUI_Command_Compact(t *testing.T) {
 		t.Fatal("expected isStreaming to be true while compaction runs")
 	}
 
-	// Verify EventCompactionFinished unfreezes the TUI back to ready state
+	// A progress result can arrive before the manual operation returns.
 	doneMsg := agent.Event{
 		Type: agent.EventCompactionFinished,
 		CompactionDone: &agent.CompactionFinishedPayload{
@@ -234,6 +235,17 @@ func TestTUI_Command_Compact(t *testing.T) {
 	}
 	newM, _ = m.Update(doneMsg)
 	m = newM.(Model)
+	if !m.isStreaming {
+		t.Fatal("compaction progress must not release the turn gate")
+	}
+	cmd()
+	select {
+	case done := <-s.Events():
+		newM, _ = m.Update(done)
+		m = newM.(Model)
+	case <-time.After(time.Second):
+		t.Fatal("manual compaction did not report completion")
+	}
 
 	if m.isStreaming {
 		t.Fatal("expected isStreaming to be false after compaction completes")

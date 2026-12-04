@@ -2,20 +2,17 @@ package tui
 
 import "strings"
 
-var slashCommands = []string{
-	"/settings", "/model", "/models", "/provider", "/auth", "/cost", "/budget",
-	"/compact", "/mode", "/policy", "/sessions", "/resume", "/checkpoints", "/restore", "/undo",
-}
-
-func (m Model) slashChoices() []string {
+func (m Model) slashChoices() []action {
 	input := m.textarea.Value()
-	if m.slashDismissed || m.isStreaming || m.turnPending || m.checkpointPending || !strings.HasPrefix(input, "/") || strings.ContainsAny(input, " \t\r\n") {
+	if m.slashDismissed || m.literalInput || m.isStreaming || m.turnPending || m.checkpointPending || !strings.HasPrefix(input, "/") || strings.ContainsAny(input, " \t\r\n") {
 		return nil
 	}
-	var choices []string
-	for _, command := range slashCommands {
-		if strings.HasPrefix(command, input) {
-			choices = append(choices, command)
+	var choices []action
+	for _, a := range actions {
+		if a.command == input {
+			choices = append([]action{a}, choices...)
+		} else if strings.HasPrefix(a.command, input) {
+			choices = append(choices, a)
 		}
 	}
 	return choices
@@ -32,9 +29,9 @@ func (m Model) renderSlashMenu() string {
 	start := max(0, cursor-rows+1)
 	for i := start; i < min(start+rows, len(choices)); i++ {
 		if i == cursor {
-			sb.WriteString(m.styles.Selected.Render(truncateVisual("❯ "+choices[i], m.width)))
+			sb.WriteString(m.styles.Selected.Render(truncateVisual("❯ "+choices[i].command+"  "+choices[i].label, m.width)))
 		} else {
-			sb.WriteString(truncateVisual("  "+choices[i], m.width))
+			sb.WriteString(truncateVisual("  "+choices[i].command+"  "+choices[i].label, m.width))
 		}
 		sb.WriteByte('\n')
 	}

@@ -71,6 +71,7 @@ func NewLocal(cfg Config) Session {
 	cfg.History = nil
 	compactions := make([]CompactionRecord, len(cfg.Compactions))
 	copy(compactions, cfg.Compactions)
+	lifetime, endLifetime := context.WithCancel(context.Background())
 
 	return &local{
 		id:              id,
@@ -78,6 +79,8 @@ func NewLocal(cfg Config) Session {
 		autoCompact:     autoCompact,
 		events:          make(chan Event, 256),
 		closed:          make(chan struct{}),
+		lifetime:        lifetime,
+		endLifetime:     endLifetime,
 		pending:         map[string]chan approvalResponse{},
 		always:          map[string]bool{},
 		history:         history,
@@ -98,12 +101,14 @@ type approvalResponse struct {
 }
 
 type local struct {
-	id     string
-	cfg    Config
-	events chan Event
-	closed chan struct{}
-	seq    atomic.Int64
-	wg     sync.WaitGroup
+	id          string
+	cfg         Config
+	events      chan Event
+	closed      chan struct{}
+	lifetime    context.Context
+	endLifetime context.CancelFunc
+	seq         atomic.Int64
+	wg          sync.WaitGroup
 
 	mu              sync.Mutex // guards the fields below
 	mutatingMu      sync.Mutex // ensures bash, edit_file, write_file never run concurrently
@@ -120,8 +125,9 @@ type local struct {
 	budgetExceeded  bool
 	closeOnce       sync.Once
 
-	history     []llm.Message      // full uncompacted transcript for the life of the session (Amendment E)
-	compactions []CompactionRecord // records of all compactions applied to build model view
+	history      []llm.Message // full uncompacted transcript for the life of the session (Amendment E)
+	historyStore HistoryStore
+	compactions  []CompactionRecord // records of all compactions applied to build model view
 
 	checkpointTakenInTurn bool
 	auditWarned           bool
@@ -134,6 +140,26 @@ func (s *local) ID() string {
 }
 
 func (s *local) PolicySet() *policy.PolicySet { return s.cfg.PolicySet }
+
+func (s *local) SetHistoryStore(store HistoryStore) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.historyStore = store
+}
+
+func (s *local) persistHistory(ctx context.Context, msg llm.Message, assistantID string, result ToolFinishedPayload) {
+	s.mu.Lock()
+	store, sessionID := s.historyStore, s.id
+	s.mu.Unlock()
+	if store == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	if err := store.SaveHistory(ctx, sessionID, msg, assistantID, result); err != nil {
+		s.emit(Event{Type: EventNotice, Notice: "Could not persist conversation history: " + redact.Redact(err.Error())})
+	}
+}
 
 func (s *local) Events() <-chan Event { return s.events }
 
@@ -252,15 +278,40 @@ func (s *local) buildModelView() []llm.Message {
 
 func (s *local) Compact(ctx context.Context, focusText ...string) error {
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	if s.isClosed {
+		s.mu.Unlock()
+		return ErrClosed
+	}
 	if s.running {
+		s.mu.Unlock()
 		return ErrBusy
 	}
+	s.wg.Add(1)
+	defer s.wg.Done()
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	stop := context.AfterFunc(s.lifetime, cancel)
+	defer stop()
 	focus := ""
 	if len(focusText) > 0 {
 		focus = focusText[0]
 	}
-	return s.compactLocked(ctx, 2, "manual", focus)
+	err := ctx.Err()
+	if err == nil {
+		err = s.compactLocked(ctx, 2, "manual", focus)
+	}
+	s.mu.Unlock()
+	finished := Event{Type: EventManualCompactionDone}
+	if errors.Is(err, context.Canceled) || ctx.Err() == context.Canceled {
+		finished.Done = &DonePayload{Reason: "cancelled"}
+	} else if err != nil {
+		finished.Err = &ErrorPayload{Message: RedactSecrets(err.Error())}
+	}
+	s.emit(finished)
+	return err
 }
 
 func (s *local) compactLocked(ctx context.Context, requestedTier int, reason string, focusText string) error {
@@ -513,6 +564,9 @@ func (s *local) setProvider(p llm.Provider, window int, price llm.PriceInfo, his
 func (s *local) Resume(state ResumeState) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if state.Provider == nil {
+		state.Provider, state.ContextWindow, state.Price = s.cfg.Provider, s.contextUsage.Window, s.cfg.Price
+	}
 	if err := s.setProvider(state.Provider, state.ContextWindow, state.Price, state.History, state.Compactions); err != nil {
 		return err
 	}
@@ -536,6 +590,7 @@ func (s *local) Resume(state ResumeState) error {
 
 func (s *local) Close() {
 	s.closeOnce.Do(func() {
+		s.endLifetime()
 		s.mu.Lock()
 		s.isClosed = true
 		if s.cancel != nil {
@@ -608,6 +663,7 @@ func (s *local) loop(ctx context.Context, prompt string) Event {
 	}
 	s.history = append(s.history, userMsg)
 	s.mu.Unlock()
+	s.persistHistory(ctx, userMsg, "", ToolFinishedPayload{})
 
 	var lastToolCallsSig string
 	var consecutiveRepeats int
@@ -721,11 +777,12 @@ func (s *local) loop(ctx context.Context, prompt string) Event {
 			msg.ToolCalls = nil
 		}
 		s.history = append(s.history, redactMessage(msg))
-		if s.budgetExceeded {
-			s.mu.Unlock()
+		exceeded := s.budgetExceeded
+		s.mu.Unlock()
+		s.persistHistory(ctx, msg, "", ToolFinishedPayload{})
+		if exceeded {
 			return Event{Type: EventDone, Done: &DonePayload{Reason: "budget_exceeded"}}
 		}
-		s.mu.Unlock()
 
 		if len(msg.ToolCalls) == 0 {
 			return Event{Type: EventDone, Done: &DonePayload{Reason: "completed"}}
@@ -761,13 +818,14 @@ func (s *local) loop(ctx context.Context, prompt string) Event {
 		// Always append one result per call, even when cancelled, or the
 		// history becomes invalid for the next request.
 		for _, call := range msg.ToolCalls {
-			resMsg := s.runToolCall(ctx, call)
+			resMsg, finished := s.runToolCall(ctx, call)
 			if resMsg.ID == "" {
 				resMsg.ID = fmt.Sprintf("msg_%d_%d", time.Now().UnixNano(), s.seq.Add(1))
 			}
 			s.mu.Lock()
 			s.history = append(s.history, resMsg)
 			s.mu.Unlock()
+			s.persistHistory(ctx, resMsg, msg.ID, finished)
 
 			// Fix loop stall guard: if bash fails 3 times with the exact same file content, abort
 			if call.Name == "bash" && resMsg.IsError {
@@ -945,7 +1003,7 @@ func (s *local) recordUsage(report *llm.Usage, compaction bool) {
 	s.emit(Event{Type: EventUsageUpdated, Usage: &current})
 }
 
-func (s *local) runToolCall(ctx context.Context, c llm.ToolCall) llm.Message {
+func (s *local) runToolCall(ctx context.Context, c llm.ToolCall) (llm.Message, ToolFinishedPayload) {
 	safeName, safeInput := redact.Redact(c.Name), redact.JSON(string(c.Input))
 	te := ToolFinishedPayload{ID: c.ID, Name: safeName, Status: ToolPending}
 	t, ok := s.cfg.Tools.Get(c.Name)
@@ -968,7 +1026,7 @@ func (s *local) runToolCall(ctx context.Context, c llm.ToolCall) llm.Message {
 		}
 		return ""
 	}
-	result := func(status ToolStatus, out string, errMsg string, start time.Time) llm.Message {
+	result := func(status ToolStatus, out string, errMsg string, start time.Time) (llm.Message, ToolFinishedPayload) {
 		te.Status, te.Result, te.Error = status, redact.Redact(out), redact.Redact(errMsg)
 		var duration *int64
 		if !start.IsZero() {
@@ -991,7 +1049,7 @@ func (s *local) runToolCall(ctx context.Context, c llm.ToolCall) llm.Message {
 			}
 		}
 		s.emit(Event{Type: EventToolFinished, ToolDone: &te})
-		return llm.Message{Role: llm.RoleTool, ToolCallID: c.ID, Text: te.Result, IsError: te.Status != ToolOK}
+		return llm.Message{Role: llm.RoleTool, ToolCallID: c.ID, Text: te.Result, IsError: te.Status != ToolOK}, te
 	}
 
 	s.emit(Event{Type: EventToolStarted, ToolStart: &ToolStartedPayload{ID: c.ID, Name: safeName, Input: safeInput}})

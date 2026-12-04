@@ -7,6 +7,31 @@ import (
 	"testing"
 )
 
+func TestRemoveUserModelKeepsDefaultAndOtherSettings(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	dir := filepath.Join(home, ".forge")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "config.json")
+	data := `{"provider":"openai","model":"keep","future_setting":{"enabled":true},"models":{"openai/keep":{"id":"keep"},"ollama/drop":{"id":"drop"}}}`
+	if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := RemoveUserModel("openai", "keep"); err == nil {
+		t.Fatal("removed the default selection")
+	}
+	if err := RemoveUserModel("ollama", "drop"); err != nil {
+		t.Fatal(err)
+	}
+	updated, err := os.ReadFile(path)
+	if err != nil || !strings.Contains(string(updated), `"openai/keep"`) || !strings.Contains(string(updated), `"future_setting"`) || strings.Contains(string(updated), `"ollama/drop"`) {
+		t.Fatalf("incorrect saved config: %s (%v)", updated, err)
+	}
+}
+
 func TestDefaultConfig(t *testing.T) {
 	cfg := DefaultConfig()
 	if cfg.Provider != "" || cfg.Model != "" {

@@ -80,14 +80,12 @@ func TestSetupWizardInstallsProviderAndStreamsAnswer(t *testing.T) {
 			enter := tea.KeyMsg{Type: tea.KeyEnter}
 			typeText(tc.option)
 			tm.Send(enter)
-			if tc.key == "" {
-				waitFor("No API key required")
-			} else {
+			if tc.key != "" {
 				waitFor("Enter API Key for OPENAI")
 				typeText(tc.key)
 				waitFor("••••")
+				tm.Send(enter)
 			}
-			tm.Send(enter)
 			waitFor("Model ID")
 			typeText(tc.model)
 			tm.Send(tea.KeyMsg{Type: tea.KeyShiftTab})
@@ -167,8 +165,12 @@ func TestCredentialPrecedenceDeletionAndCancelledSetup(t *testing.T) {
 	wiz.Update(tea.KeyMsg{Type: tea.KeyEnter})
 	wiz.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("sk-ant-partial")})
 	aborted, _ := wiz.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	if aborted || wiz.KeyInput != "" {
+		t.Fatal("expected Esc to return to providers and discard an unsubmitted credential")
+	}
+	aborted, _ = wiz.Update(tea.KeyMsg{Type: tea.KeyEsc})
 	if !aborted {
-		t.Fatal("expected Esc to abort wizard")
+		t.Fatal("expected Esc from providers to close setup")
 	}
 
 	// Assert no partial key was stored in keychain
