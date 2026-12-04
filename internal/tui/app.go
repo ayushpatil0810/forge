@@ -1055,7 +1055,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case reviewResultMsg:
 		m.checkpointPending = false
 		m.activityLabel = "Ready"
-		m.items = append(m.items, systemMessage{text: msg.text})
+		m.items = append(m.items, systemMessage(msg))
 		m.updateViewportContent()
 
 	case renderTickMsg:

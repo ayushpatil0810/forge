@@ -84,8 +84,8 @@ func fetchProviderModels(ctx context.Context, provider, endpoint string) ([]stri
 	key := ""
 	if !isLocalProvider(provider) {
 		key = credentials.NewManager(nil).Resolve(provider).Key
-		if key == "" && !(provider == "openai" && endpoint != "") {
-			return nil, errors.New("No provider credential found. Return to the credential step or enter the model ID manually.")
+		if key == "" && (provider != "openai" || endpoint == "") {
+			return nil, errors.New("no provider credential found. Return to the credential step or enter the model ID manually")
 		}
 	}
 	endpoint = strings.TrimRight(endpoint, "/")
@@ -111,11 +111,11 @@ func fetchProviderModels(ctx context.Context, provider, endpoint string) ([]stri
 		}
 		modelsURL = openai.NormalizeBaseURL(endpoint) + "/models"
 	default:
-		return nil, errors.New("Model discovery is unavailable for this provider.")
+		return nil, errors.New("model discovery is unavailable for this provider")
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, modelsURL, nil)
 	if err != nil {
-		return nil, errors.New("Could not read the model list at that endpoint.")
+		return nil, errors.New("could not read the model list at that endpoint")
 	}
 	switch provider {
 	case "openai":
@@ -137,7 +137,7 @@ func fetchProviderModels(ctx context.Context, provider, endpoint string) ([]stri
 		}
 		return nil, errors.New("Provider unreachable. Check the endpoint and network, then press Ctrl+L to retry.")
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	switch resp.StatusCode {
 	case http.StatusOK:
 	case http.StatusUnauthorized, http.StatusForbidden:

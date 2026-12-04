@@ -17,7 +17,7 @@ func TestInteractiveHistoryRestoresToolLinksWithoutReplaying(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer store.Close()
+	defer func() { _ = store.Close() }()
 	const sessionID = "interactive-fixture"
 	now := time.Now()
 	if err := store.CreateSession(ctx, session.SessionRecord{ID: sessionID, Provider: "mock", Model: "demo", CreatedAt: now, UpdatedAt: now}); err != nil {
