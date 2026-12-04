@@ -133,19 +133,19 @@ func fetchProviderModels(ctx context.Context, provider, endpoint string) ([]stri
 	resp, err := client.Do(req)
 	if err != nil {
 		if isLocalProvider(provider) {
-			return nil, errors.New("Local server unreachable. Start the server, check the endpoint, then press Ctrl+L to retry.")
+			return nil, errors.New("local server unreachable. Start the server, check the endpoint, then press Ctrl+L to retry")
 		}
-		return nil, errors.New("Provider unreachable. Check the endpoint and network, then press Ctrl+L to retry.")
+		return nil, errors.New("provider unreachable. Check the endpoint and network, then press Ctrl+L to retry")
 	}
 	defer func() { _ = resp.Body.Close() }()
 	switch resp.StatusCode {
 	case http.StatusOK:
 	case http.StatusUnauthorized, http.StatusForbidden:
-		return nil, errors.New("The provider refused access to its model list. Check the credential or endpoint permissions.")
+		return nil, errors.New("the provider refused access to its model list. Check the credential or endpoint permissions")
 	case http.StatusTooManyRequests:
-		return nil, errors.New("Model discovery is rate limited. Retry later or enter the model ID manually.")
+		return nil, errors.New("model discovery is rate limited. Retry later or enter the model ID manually")
 	default:
-		return nil, fmt.Errorf("Model list returned HTTP %d. Check the endpoint or enter a model ID manually", resp.StatusCode)
+		return nil, fmt.Errorf("model list returned HTTP %d. Check the endpoint or enter a model ID manually", resp.StatusCode)
 	}
 	var list struct {
 		Data   []struct{ ID string }
@@ -155,7 +155,7 @@ func fetchProviderModels(ctx context.Context, provider, endpoint string) ([]stri
 		}
 	}
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&list); err != nil || (list.Data == nil && list.Models == nil) {
-		return nil, errors.New("The endpoint returned an invalid or oversized model list. Enter a model ID manually or check the server.")
+		return nil, errors.New("the endpoint returned an invalid or oversized model list. Enter a model ID manually or check the server")
 	}
 	var models []string
 	for _, model := range list.Data {
