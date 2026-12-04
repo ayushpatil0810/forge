@@ -17,6 +17,7 @@ type ToolCard struct {
 	Status     agent.ToolStatus
 	DurationMs int64
 	Output     string
+	Diff       string
 }
 
 func NewToolCard(id, name, input string) *ToolCard {
@@ -127,7 +128,7 @@ func (tc *ToolCard) Render(width int, expanded bool, styles Styles) string {
 		}
 	}
 
-	header := fmt.Sprintf("%s %s %s %s", icon, styles.AssistantText.Bold(true).Render(tc.Name), tc.Summary, statusSuffix)
+	header := fmt.Sprintf("%s %s %s %s", icon, styles.AssistantText.Bold(true).Render(agentText(tc.Name)), agentText(tc.Summary), statusSuffix)
 
 	// For read-only tools, collapsed shows only the header.
 	// For bash, collapsed shows header plus last 10 lines of output; expanded shows all lines.
@@ -140,11 +141,11 @@ func (tc *ToolCard) Render(width int, expanded bool, styles Styles) string {
 	content.WriteString(header)
 	content.WriteString("\n")
 	if expanded && tc.ID != "" {
-		content.WriteString(styles.SystemInfo.Render("  Call: " + tc.ID))
+		content.WriteString(styles.SystemInfo.Render("  Call: " + agentText(tc.ID)))
 		content.WriteString("\n")
 	}
 
-	out := strings.TrimSpace(tc.Output)
+	out := strings.TrimSpace(agentText(tc.Output))
 	if out == "" {
 		if tc.Status == agent.ToolRunning {
 			content.WriteString(styles.ToolCardOutput.Render("  [Running operation...]"))
@@ -168,9 +169,7 @@ func (tc *ToolCard) Render(width int, expanded bool, styles Styles) string {
 
 		for i := startIdx; i < len(lines) && (expanded || i < startIdx+maxLines); i++ {
 			line := lines[i]
-			if width > 10 && len(line) > width-8 {
-				line = line[:width-8] + "..."
-			}
+			line = truncateVisual(line, max(1, width-8))
 			content.WriteString("  ")
 			content.WriteString(styles.ToolCardOutput.Render(line))
 			content.WriteString("\n")
@@ -181,6 +180,6 @@ func (tc *ToolCard) Render(width int, expanded bool, styles Styles) string {
 		}
 	}
 
-	cardBox := styles.BorderBox.Width(width - 4).Render(strings.TrimRight(content.String(), "\n"))
+	cardBox := fitPanel(styles.BorderBox, max(1, width-2)).Render(strings.TrimRight(content.String(), "\n"))
 	return cardBox
 }

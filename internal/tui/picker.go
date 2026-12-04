@@ -9,6 +9,7 @@ import (
 	"github.com/ayushpatil0810/forge/internal/session"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/ansi"
 )
 
 // SessionPicker manages the interactive session resumption picker.
@@ -17,6 +18,8 @@ type SessionPicker struct {
 	Cursor   int
 	Width    int
 	NowFunc  func() time.Time
+	query    string
+	status   string
 }
 
 func (p *SessionPicker) now() time.Time {
@@ -40,22 +43,25 @@ func (p *SessionPicker) Update(msg tea.Msg) (selectedID string, done bool, cmd t
 		return "", false, nil
 	}
 
+	choices := p.matches()
 	switch keyMsg.String() {
-	case "esc", "q":
+	case "esc", "ctrl+c":
 		return "", true, nil
-	case "up", "k":
+	case "up":
 		if p.Cursor > 0 {
 			p.Cursor--
 		}
-	case "down", "j":
-		if p.Cursor < len(p.Sessions)-1 {
+	case "down":
+		if p.Cursor < len(choices)-1 {
 			p.Cursor++
 		}
 	case "enter":
-		if len(p.Sessions) > 0 && p.Cursor < len(p.Sessions) {
-			return p.Sessions[p.Cursor].ID, true, nil
+		if len(choices) > 0 && p.Cursor < len(choices) {
+			return choices[p.Cursor].ID, true, nil
 		}
-		return "", true, nil
+	default:
+		p.query = editSearch(p.query, keyMsg)
+		p.Cursor, p.status = 0, ""
 	}
 	return "", false, nil
 }
@@ -69,7 +75,8 @@ func (p *SessionPicker) render(width, height int, styles Styles) string {
 	columns := max(1, min(width, 110)-box.GetHorizontalFrameSize())
 	var sb strings.Builder
 	title := styles.UserPrompt.Render(truncateVisual("Resume session", columns))
-	sb.WriteString(title + "\n\n")
+	sb.WriteString(title + "\n")
+	sb.WriteString(truncateVisual("Search: "+agentText(p.query)+"_", columns) + "\n\n")
 
 	if len(p.Sessions) == 0 {
 		sb.WriteString(styles.SystemInfo.Render("No previous sessions recorded for this workspace.") + "\n\n")
@@ -77,12 +84,16 @@ func (p *SessionPicker) render(width, height int, styles Styles) string {
 		return box.Render(sb.String())
 	}
 
-	sb.WriteString("Use ↑/↓ to navigate, Enter to resume, Esc to cancel:\n\n")
+	choices := p.matches()
+	if len(choices) == 0 {
+		sb.WriteString("No matching sessions.\n")
+	}
 
-	rows := max(1, height-10)
+	detail := ansi.Wrap(p.status, columns, "")
+	rows := max(1, height-10-strings.Count(detail, "\n"))
 	start := max(0, p.Cursor-rows+1)
-	for i := start; i < min(start+rows, len(p.Sessions)); i++ {
-		s := p.Sessions[i]
+	for i := start; i < min(start+rows, len(choices)); i++ {
+		s := choices[i]
 		prefix := "  "
 		if i == p.Cursor {
 			prefix = "❯ "
@@ -97,15 +108,9 @@ func (p *SessionPicker) render(width, height int, styles Styles) string {
 		if titleText == "" {
 			titleText = "Untitled session"
 		}
-		line := fmt.Sprintf("%s[%s] %s (%s | %s | %d msgs | %s)",
-			prefix,
-			s.ID,
-			agent.RedactSecrets(titleText),
-			timeStr,
-			agent.RedactSecrets(s.Model),
-			s.MessageCount,
-			agent.FormatCost(s.TotalCost, s.UnpricedCalls > 0),
-		)
+		line := fmt.Sprintf("%s%s · %s/%s · %d messages · %s · %s · %s",
+			prefix, agentText(titleText), agentText(s.Provider), agentText(s.Model), s.MessageCount,
+			timeStr, agent.FormatCost(s.TotalCost, s.UnpricedCalls > 0), s.ID)
 
 		if i == p.Cursor {
 			sb.WriteString(styles.Selected.Render(truncateVisual(line, columns)) + "\n")
@@ -114,7 +119,10 @@ func (p *SessionPicker) render(width, height int, styles Styles) string {
 		}
 	}
 
-	sb.WriteString("\n" + styles.SystemInfo.Render("Tip: sessions are automatically restored with message history, tool cards, and undo state."))
+	if detail != "" {
+		sb.WriteString("\n" + styles.ErrorText.Render(detail))
+	}
+	sb.WriteString("\n" + styles.HelpText.Render(truncateVisual("↑/↓ move · Enter resume · Esc close", columns)))
 
 	content := sb.String()
 	return box.Render(content)
@@ -131,4 +139,17 @@ func min(a, b int) int {
 func RenderPickerInPlace(p *SessionPicker, width, height int, styles Styles) string {
 	rendered := p.render(width, height, styles)
 	return lipgloss.Place(width, height, lipgloss.Center, lipgloss.Center, rendered)
+}
+
+func (p *SessionPicker) matches() []session.SessionSummary {
+	if p.query == "" {
+		return p.Sessions
+	}
+	var results []session.SessionSummary
+	for _, s := range p.Sessions {
+		if matchesQuery(s.Title+" "+s.ID+" "+s.Provider+"/"+s.Model, p.query) {
+			results = append(results, s)
+		}
+	}
+	return results
 }

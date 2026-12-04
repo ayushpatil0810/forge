@@ -79,13 +79,17 @@ func TestRestoreKeepsTerminalResponsive(t *testing.T) {
 	var m tea.Model = tui.New(s, tui.DarkTheme())
 	m, _ = m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
 	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("/restore snapshot")})
+	m, cmd := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if cmd != nil || !strings.Contains(stripANSI(m.View()), "Restore checkpoint") {
+		t.Fatal("restore must wait for confirmation")
+	}
 	type update struct {
 		model tea.Model
 		cmd   tea.Cmd
 	}
 	updated := make(chan update, 1)
 	go func() {
-		model, cmd := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+		model, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("y")})
 		updated <- update{model, cmd}
 	}()
 	select {
@@ -102,7 +106,7 @@ func TestRestoreKeepsTerminalResponsive(t *testing.T) {
 			t.Fatal("restore command did not start")
 		}
 		m, _ = m.Update(tea.WindowSizeMsg{Width: 90, Height: 26})
-		if !strings.Contains(stripANSI(m.View()), "Working with checkpoints") {
+		if !strings.Contains(stripANSI(m.View()), "Restoring checkpoint") {
 			t.Fatal("checkpoint activity missing after resize")
 		}
 		close(chk.release)
@@ -189,7 +193,7 @@ func TestTUIEscInterruptWhileStreaming(t *testing.T) {
 	m = newM.(tui.Model)
 
 	cleanView := stripANSI(m.View())
-	if !strings.Contains(cleanView, "Interrupted") {
+	if !strings.Contains(cleanView, "Stopping") {
 		t.Fatalf("expected view to reflect interrupted state, got:\n%s", cleanView)
 	}
 }
@@ -322,29 +326,10 @@ func TestTUIWelcomeBannerAndFooter(t *testing.T) {
 
 	view := stripANSI(m.View())
 
-	// Welcome banner checks
-	if !strings.Contains(view, "Provider: anthropic") {
-		t.Fatalf("expected provider in welcome banner, got:\n%s", view)
-	}
-	if !strings.Contains(view, "Model:    claude-sonnet-5-5") {
-		t.Fatalf("expected model in welcome banner, got:\n%s", view)
-	}
-	if !strings.Contains(view, "Branch:   git:main") {
-		t.Fatalf("expected branch in welcome banner, got:\n%s", view)
-	}
-	if !strings.Contains(view, "v0.1.0-test") {
-		t.Fatalf("expected version in welcome banner, got:\n%s", view)
-	}
-
-	// Footer checks
-	if !strings.Contains(view, "[anthropic/claude-sonnet-5-5]") {
-		t.Fatalf("expected provider/model in footer, got:\n%s", view)
-	}
-	if !strings.Contains(view, "git:main") {
-		t.Fatalf("expected branch in footer, got:\n%s", view)
-	}
-	if !strings.Contains(view, "tokens:") {
-		t.Fatalf("expected tokens in footer, got:\n%s", view)
+	for _, want := range []string{"Forge", "v0.1.0-test", "[anthropic/claude-sonnet-5-5]", "git:main", "Ctrl+K commands"} {
+		if !strings.Contains(view, want) {
+			t.Fatalf("expected %q in the welcome view, got:\n%s", want, view)
+		}
 	}
 }
 
@@ -498,7 +483,7 @@ func TestSlashSettingsAndModelsOpenSetup(t *testing.T) {
 
 	m = typeLine(t, m, "/settings")
 	view := stripANSI(m.View())
-	if !strings.Contains(view, "Settings · models and credentials") {
+	if !strings.Contains(view, "Providers and model defaults") {
 		t.Fatalf("expected /settings to open settings, got:\n%s", view)
 	}
 	if strings.Contains(view, "ANTHROPIC_API_KEY") {
@@ -531,10 +516,9 @@ func TestSlashMenuSelectsSavedModelWithExactRoute(t *testing.T) {
 	var m tea.Model = tui.New(s, tui.DarkTheme())
 	m, _ = m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
 	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("/mo")})
-	if view := stripANSI(m.View()); !strings.Contains(view, "❯ /model") || strings.Contains(view, "/checkpoints") {
+	if view := stripANSI(m.View()); !strings.Contains(view, "❯ /models") || strings.Contains(view, "/checkpoints") {
 		t.Fatalf("expected filtered slash menu, got:\n%s", view)
 	}
-	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyDown})
 	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyEnter})
 	if view := stripANSI(m.View()); !strings.Contains(view, "Saved models") || !strings.Contains(view, "Org/CaseSensitive") {
 		t.Fatalf("expected saved models after choosing /models, got:\n%s", view)
@@ -544,7 +528,7 @@ func TestSlashMenuSelectsSavedModelWithExactRoute(t *testing.T) {
 		t.Fatalf("picking a saved model did not return to chat:\n%s", view)
 	}
 	cfg, err := config.Load(config.LoadOptions{WorkspaceRoot: home})
-	if err != nil || cfg.Provider != "ollama" || cfg.Model != "Org/CaseSensitive" || cfg.BaseURL != endpoint || len(cfg.Models) != 2 {
+	if err != nil || cfg.Provider != "ollama" || cfg.Model != "second" || cfg.UserModel("ollama", "Org/CaseSensitive").BaseURL == nil || *cfg.UserModel("ollama", "Org/CaseSensitive").BaseURL != endpoint || len(cfg.Models) != 2 {
 		t.Fatalf("incorrect saved selection: %+v, %v", cfg, err)
 	}
 }
@@ -562,7 +546,6 @@ func TestSettingsRejectsInsecureEndpointAndKeepsFormOpen(t *testing.T) {
 	m.SetWorkspaceRoot(t.TempDir())
 	ready, _ := m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
 	var ui tea.Model = typeLine(t, ready.(tui.Model), "/settings")
-	ui, _ = ui.Update(tea.KeyMsg{Type: tea.KeyEnter})
 	ui, _ = ui.Update(tea.KeyMsg{Type: tea.KeyEnter})
 	ui, _ = ui.Update(tea.KeyMsg{Type: tea.KeyShiftTab})
 	ui, _ = ui.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("http://192.0.2.1/v1")})

@@ -4,13 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net/url"
 	"os"
-	"strconv"
+	"path/filepath"
 	"strings"
 	"time"
+	"unicode"
 
-	"github.com/charmbracelet/bubbles/spinner"
 	"github.com/charmbracelet/bubbles/textarea"
 	"github.com/charmbracelet/bubbles/viewport"
 	tea "github.com/charmbracelet/bubbletea"
@@ -19,7 +18,6 @@ import (
 
 	"github.com/ayushpatil0810/forge/internal/agent"
 	"github.com/ayushpatil0810/forge/internal/config"
-	"github.com/ayushpatil0810/forge/internal/credentials"
 	"github.com/ayushpatil0810/forge/internal/llm"
 	"github.com/ayushpatil0810/forge/internal/permission"
 	"github.com/ayushpatil0810/forge/internal/redact"
@@ -32,8 +30,38 @@ func StripANSI(s string) string {
 	return ansi.Strip(s)
 }
 
+func agentText(s string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) && r != '\n' && r != '\t' {
+			return -1
+		}
+		return r
+	}, agent.RedactSecrets(StripANSI(s)))
+}
+
 func isDumbTerminal() bool {
 	return os.Getenv("TERM") == "dumb" || os.Getenv("NO_COLOR") != ""
+}
+
+func (m *Model) recallPrompt(previous bool) {
+	if len(m.promptHistory) == 0 {
+		return
+	}
+	if previous && m.historyIndex == len(m.promptHistory) {
+		m.historyDraft = m.textarea.Value()
+	}
+	if previous {
+		m.historyIndex = max(0, m.historyIndex-1)
+	} else {
+		m.historyIndex = min(len(m.promptHistory), m.historyIndex+1)
+	}
+	value := m.historyDraft
+	if m.historyIndex < len(m.promptHistory) {
+		value = m.promptHistory[m.historyIndex]
+	}
+	m.textarea.SetValue(value)
+	m.textarea.CursorEnd()
+	m.literalInput = true
 }
 
 func truncateVisual(s string, maxWidth int) string {
@@ -51,24 +79,41 @@ type messageItem interface {
 	render(width int, expanded bool, styles Styles) string
 }
 
+func transcriptHeading(label string, width int, heading, rule lipgloss.Style) string {
+	label = truncateVisual(label, width)
+	remaining := width - lipgloss.Width(label) - 1
+	if remaining < 3 {
+		return heading.Render(label)
+	}
+	line := "─"
+	if isDumbTerminal() {
+		line = "-"
+	}
+	return heading.Render(label) + " " + rule.Render(strings.Repeat(line, remaining))
+}
+
 type userMessage struct {
 	text string
 }
 
-func (u userMessage) render(_ int, _ bool, styles Styles) string {
-	prompt := "❯ "
-	if isDumbTerminal() {
-		prompt = "> "
-	}
-	return styles.UserPrompt.Render(prompt + u.text)
+func (u userMessage) render(width int, _ bool, styles Styles) string {
+	return transcriptHeading("You", width, styles.UserPrompt, styles.StatusBar) + "\n" + styles.AssistantText.Render(agentText(u.text))
+}
+
+type resumedMessage struct{ id string }
+
+func (r resumedMessage) render(width int, _ bool, styles Styles) string {
+	note := agentText(r.id) + ". New messages follow. Workspace files may have changed."
+	return transcriptHeading("Resumed session", width, styles.ActivityLabel, styles.StatusBar) + "\n" +
+		styles.SystemInfo.Render(ansi.Wrap(note, width, ""))
 }
 
 type assistantMessage struct {
 	rendered string
 }
 
-func (a assistantMessage) render(_ int, _ bool, _ Styles) string {
-	return a.rendered
+func (a assistantMessage) render(_ int, _ bool, styles Styles) string {
+	return styles.ActivityLabel.Render("Forge") + "\n" + a.rendered
 }
 
 type toolMessage struct {
@@ -84,7 +129,7 @@ type errorMessage struct {
 }
 
 func (e errorMessage) render(_ int, _ bool, styles Styles) string {
-	return styles.ErrorText.Render(agent.RedactSecrets(e.text))
+	return styles.ErrorText.Render(agentText(e.text))
 }
 
 type systemMessage struct {
@@ -94,11 +139,11 @@ type systemMessage struct {
 type checkpointMessage struct{ text string }
 
 func (c checkpointMessage) render(_ int, _ bool, styles Styles) string {
-	return styles.Checkpoint.Render(agent.RedactSecrets(c.text))
+	return styles.Checkpoint.Render(agentText(c.text))
 }
 
 func (s systemMessage) render(_ int, _ bool, styles Styles) string {
-	return styles.SystemInfo.Render(agent.RedactSecrets(s.text))
+	return styles.SystemInfo.Render(agentText(s.text))
 }
 
 type errorCard struct {
@@ -108,19 +153,16 @@ type errorCard struct {
 }
 
 func (e errorCard) render(width int, _ bool, styles Styles) string {
-	boxWidth := width - 4
-	if boxWidth < 40 {
-		boxWidth = 40
-	}
+	boxWidth := max(1, width-2)
 	icon := "✕"
 	if isDumbTerminal() {
 		icon = "[X]"
 	}
-	title := styles.ToolCardError.Bold(true).Render(fmt.Sprintf("%s ERROR [%s]", icon, e.code))
-	msg := styles.ErrorText.Render(e.message)
+	title := styles.ToolCardError.Bold(true).Render(fmt.Sprintf("%s ERROR [%s]", icon, agentText(e.code)))
+	msg := styles.ErrorText.Render(agentText(e.message))
 	content := title + "\n" + msg
 	if e.guidance != "" {
-		content += "\n\n" + styles.SystemInfo.Render("[i] How to fix: "+e.guidance)
+		content += "\n\n" + styles.SystemInfo.Render("[i] How to fix: "+agentText(e.guidance))
 	}
 	return styles.ToolCardError.Width(boxWidth).Padding(0, 1).Render(content)
 }
@@ -133,7 +175,6 @@ type Model struct {
 
 	viewport viewport.Model
 	textarea textarea.Model
-	spinner  spinner.Model
 
 	width  int
 	height int
@@ -146,6 +187,9 @@ type Model struct {
 	activityLabel     string
 	isStreaming       bool
 	turnPending       bool
+	stopping          bool
+	compactCancel     context.CancelFunc
+	compactionMode    permission.Mode
 	checkpointPending bool
 	manualCompaction  bool
 	renderPending     bool
@@ -174,6 +218,12 @@ type Model struct {
 	setupRequired         bool
 	sessionPicker         *SessionPicker
 	modelPicker           *modelPicker
+	palette               *commandPalette
+	confirmRestore        *restoreConfirmation
+	literalInput          bool
+	promptHistory         []string
+	historyIndex          int
+	historyDraft          string
 	slashCursor           int
 	slashDismissed        bool
 	securityNotices       []string
@@ -197,16 +247,14 @@ func formatTokenCount(n int) string {
 // New creates a new TUI model bound to a Session.
 func New(s agent.Session, theme Theme) Model {
 	ta := textarea.New()
-	ta.Placeholder = "Ask Forge a question or describe a change..."
-	sp := spinner.New()
+	ta.Placeholder = "Ask Forge or type / for commands"
 	if isDumbTerminal() {
 		ta.Prompt = "> "
-		sp.Spinner = spinner.Line
 	} else {
 		ta.Prompt = "❯ "
-		sp.Spinner = spinner.Dot
 	}
-	ta.CharLimit = 16384
+	ta.CharLimit = 0
+	ta.MaxHeight = 0
 	ta.ShowLineNumbers = false
 	styles := NewStyles(theme)
 	ta.FocusedStyle = textarea.Style{
@@ -219,7 +267,6 @@ func New(s agent.Session, theme Theme) Model {
 	ta.Focus()
 	ta.SetWidth(80)
 	ta.SetHeight(3)
-	sp.Style = styles.ActivityLabel
 
 	var cu agent.ContextUsage
 	if s != nil {
@@ -232,7 +279,6 @@ func New(s agent.Session, theme Theme) Model {
 		styles:        styles,
 		renderer:      newThemedMarkdownRenderer(theme),
 		textarea:      ta,
-		spinner:       sp,
 		activityLabel: "Ready",
 		toolCards:     make(map[string]*ToolCard),
 	}
@@ -262,7 +308,8 @@ func (m *Model) SetContextWindowOverride(window int) {
 }
 
 func (m *Model) SetWizard(w *WizardState) {
-	w.initialProvider, w.initialEndpoint = m.providerName, m.baseURL
+	w.initialProvider, w.BaseURLInput = m.providerName, m.baseURL
+	w.ModelInput = m.modelName
 	for i, provider := range w.Providers {
 		if strings.EqualFold(provider, m.providerName) {
 			w.ProviderIndex = i
@@ -295,20 +342,40 @@ func (m *Model) modelMetadata(provider, model string, edits *config.UserModelEnt
 	return window, llm.ResolvePriceInfo(provider, model, entry.PriceIn, entry.PriceOut), nil
 }
 
-func openModel(provider, model, baseURL string) (llm.Provider, error) {
-	cred := credentials.NewManager(nil).Resolve(provider)
-	return llm.NewProvider(llm.ProviderConfig{Provider: provider, Model: model, BaseURL: baseURL, APIKey: cred.Key})
-}
-
-func (m *Model) switchModel(provider, model string, window int, price llm.PriceInfo) error {
+func (m *Model) switchModel(provider, model string, window int, price llm.PriceInfo, force bool) error {
 	baseURL := ""
 	if strings.EqualFold(provider, m.providerName) {
 		baseURL = m.baseURL
 	}
-	return m.switchModelAt(provider, model, baseURL, window, price)
+	cfg, err := config.Load(config.LoadOptions{WorkspaceRoot: m.workspaceRoot})
+	if err != nil {
+		return err
+	}
+	if entry := cfg.UserModel(provider, model); entry.BaseURL != nil {
+		baseURL = *entry.BaseURL
+	}
+	return m.switchModelAt(provider, model, baseURL, window, price, force)
 }
 
-func (m *Model) switchModelAt(provider, model, baseURL string, window int, price llm.PriceInfo) error {
+func (m *Model) switchModelAt(provider, model, baseURL string, window int, price llm.PriceInfo, force bool) error {
+	if err := validateModelEndpoint(effectiveEndpoint(provider, baseURL)); err != nil {
+		return err
+	}
+	used := max(m.session.ContextUsage().Used, m.contextUsage.Used)
+	if window > 0 && used > window {
+		return fmt.Errorf("the conversation estimate (%d tokens) exceeds this model's window (%d). Run /compact or use /new", used, window)
+	}
+	destinationChanged := modelDestination(m.providerName, m.baseURL) != modelDestination(provider, baseURL)
+	destinationNeedsConfirm := destinationChanged && !m.setupRequired && m.providerName != "" && m.providerName != "mock" && len(m.session.History()) > 0
+	nearLimit := window > 0 && used > window*8/10 && !force
+	selection := provider + "\x00" + model + "\x00" + baseURL
+	if (destinationNeedsConfirm || nearLimit) && m.pendingModelSwitch != selection {
+		m.pendingModelSwitch = selection
+		if destinationNeedsConfirm {
+			return fmt.Errorf("future requests send conversation and workspace context to %s. Select the same model again to confirm", modelDestination(provider, baseURL))
+		}
+		return fmt.Errorf("conversation estimate (%d tokens) exceeds 80%% of %s's window (%d). Run /compact or choose the model again to confirm", used, model, window)
+	}
 	p, err := openModel(provider, model, baseURL)
 	if err != nil {
 		return err
@@ -322,24 +389,21 @@ func (m *Model) switchModelAt(provider, model, baseURL string, window int, price
 	m.contextUsage = m.session.ContextUsage()
 	m.pendingModelSwitch = ""
 	m.setupRequired = false
+	if m.store != nil && !m.noSession {
+		if err := m.store.UpdateSessionModel(context.Background(), m.session.ID(), provider, model); err != nil {
+			m.items = append(m.items, errorMessage{text: "Active model changed, but its session metadata could not be saved: " + err.Error()})
+			m.updateViewportContent()
+		}
+	}
 	return nil
 }
 
 func (m *Model) saveModel(provider, model, baseURL string, edits *config.UserModelEntry) error {
-	if baseURL != "" {
-		endpoint, err := url.Parse(baseURL)
-		if err != nil || endpoint.Hostname() == "" || (endpoint.Scheme != "http" && endpoint.Scheme != "https") || endpoint.User != nil || endpoint.RawQuery != "" || endpoint.Fragment != "" {
-			return fmt.Errorf("enter an HTTP or HTTPS endpoint without credentials, query parameters, or a fragment")
-		}
-		if msg := config.CheckInsecureBaseURL(baseURL); msg != "" {
-			return fmt.Errorf("%s", msg)
-		}
-	}
 	window, price, err := m.modelMetadata(provider, model, edits)
 	if err != nil {
 		return err
 	}
-	if err := m.switchModelAt(provider, model, baseURL, window, price); err != nil {
+	if err := m.switchModelAt(provider, model, baseURL, window, price, false); err != nil {
 		return err
 	}
 	if edits == nil {
@@ -370,6 +434,14 @@ func (m *Model) resumeSession(id string) error {
 	}
 	if data.Session.Model == "" {
 		return errors.New("the saved session has no model")
+	}
+	cfg, err := config.Load(config.LoadOptions{WorkspaceRoot: m.workspaceRoot})
+	if err != nil {
+		return err
+	}
+	entry := cfg.UserModel(m.providerName, data.Session.Model)
+	if entry.BaseURL != nil && modelDestination(m.providerName, *entry.BaseURL) != modelDestination(m.providerName, m.baseURL) {
+		return fmt.Errorf("select the saved %s/%s endpoint in /models before resuming", m.providerName, data.Session.Model)
 	}
 	p, err := openModel(m.providerName, data.Session.Model, m.baseURL)
 	if err != nil {
@@ -403,6 +475,13 @@ func (m *Model) SetWorkspaceRoot(root string) {
 func (m *Model) SetSessionStore(s *session.Store, noSession bool) {
 	m.store = s
 	m.noSession = noSession
+	if interactive, ok := m.session.(interface{ SetHistoryStore(agent.HistoryStore) }); ok {
+		var history agent.HistoryStore
+		if s != nil && !noSession {
+			history = s
+		}
+		interactive.SetHistoryStore(history)
+	}
 }
 
 func (m *Model) SetSessionPicker(p *SessionPicker) {
@@ -422,12 +501,14 @@ func (m *Model) SetSecurityNotices(notices []string) {
 func (m *Model) RestoreSession(data *session.ResumedSessionData) {
 	m.items = nil
 	m.toolCards = make(map[string]*ToolCard)
+	m.promptHistory = nil
 	m.usage = data.TotalUsage
 
 	for _, msg := range data.Messages {
 		switch msg.Role {
 		case "user":
 			m.items = append(m.items, userMessage{text: agent.RedactSecrets(msg.Content)})
+			m.promptHistory = append(m.promptHistory, agentText(msg.Content))
 		case "assistant":
 			if msg.Content != "" {
 				rendered, _ := m.renderer.Render(agent.RedactSecrets(msg.Content))
@@ -436,10 +517,11 @@ func (m *Model) RestoreSession(data *session.ResumedSessionData) {
 			if tcs, ok := data.ToolCallsByMsg[msg.ID]; ok {
 				for _, tc := range tcs {
 					card := NewToolCard(tc.ID, agent.RedactSecrets(tc.Name), redact.JSON(tc.Input))
-					card.Status = agent.ToolOK
-					if tc.Status == "error" || tc.Status == "interrupted" {
-						card.Status = agent.ToolError
+					card.Status = agent.ToolStatus(tc.Status)
+					if card.Status == agent.ToolPending || card.Status == agent.ToolRunning || tc.Status == "interrupted" {
+						card.Status = agent.ToolCancelled
 					}
+					card.DurationMs = tc.DurationMs
 					card.Output = agent.RedactSecrets(tc.Output)
 					m.items = append(m.items, toolMessage{card: card})
 					m.toolCards[tc.ID] = card
@@ -448,9 +530,11 @@ func (m *Model) RestoreSession(data *session.ResumedSessionData) {
 		}
 	}
 
-	note := session.ResumeSystemNote(data.Session.ID)
-	m.items = append(m.items, systemMessage{text: note})
+	m.promptHistory = m.promptHistory[max(0, len(m.promptHistory)-50):]
+	m.historyIndex, m.historyDraft = len(m.promptHistory), ""
+	m.items = append(m.items, resumedMessage{id: data.Session.ID})
 	m.updateViewportContent()
+	m.viewport.GotoBottom()
 }
 
 func (m *Model) SetVersion(v string) {
@@ -482,7 +566,6 @@ func (m *Model) cyclePermissionMode() {
 func (m Model) Init() tea.Cmd {
 	return tea.Batch(
 		textarea.Blink,
-		m.spinner.Tick,
 		waitForEvent(m.session.Events()),
 	)
 }
@@ -497,7 +580,118 @@ func waitForEvent(ch <-chan agent.Event) tea.Cmd {
 	}
 }
 
+func (m Model) displayMode() permission.Mode {
+	mode := m.compactionMode
+	if m.session != nil && m.compactCancel == nil {
+		mode = m.session.Mode()
+	}
+	if mode == "" {
+		return permission.ModeDefault
+	}
+	return mode
+}
+
+func (m *Model) respond(decision agent.Decision, feedback ...string) {
+	if err := m.session.Respond(m.pendingApproval.ID, decision, feedback...); err != nil {
+		m.items = append(m.items, errorMessage{text: "Could not send approval decision: " + err.Error()})
+	}
+	m.pendingApproval = nil
+	m.enteringFeedback, m.previewingAlwaysAllow, m.feedbackText = false, "", ""
+	m.activityLabel = "Processing tool decision..."
+	m.textarea.Focus()
+	m.updateViewportContent()
+}
+
+func (m *Model) finishCompaction(err error) {
+	m.manualCompaction, m.isStreaming, m.stopping = false, false, false
+	m.compactCancel = nil
+	m.activityLabel = "Ready"
+	if err != nil {
+		m.activityLabel = "Error"
+		if errors.Is(err, context.Canceled) {
+			m.activityLabel = "Interrupted"
+		} else {
+			m.items = append(m.items, errorMessage{text: "Compaction failed: " + err.Error()})
+		}
+	}
+	m.updateViewportContent()
+}
+
+func (m Model) busy() bool {
+	return m.isStreaming || m.turnPending || m.checkpointPending
+}
+
+func (m *Model) stopTurn() {
+	if m.stopping {
+		return
+	}
+	m.stopping = true
+	if m.compactCancel != nil {
+		m.compactCancel()
+	} else {
+		m.session.Cancel()
+	}
+}
+
 func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	if key, ok := msg.(tea.KeyMsg); ok && m.confirmRestore != nil {
+		if key.Paste {
+			return m, nil
+		}
+		switch key.String() {
+		case "esc", "ctrl+c", "n":
+			m.confirmRestore = nil
+		case "y":
+			confirmation := m.confirmRestore
+			m.confirmRestore = nil
+			m.checkpointPending, m.activityLabel = true, "Restoring checkpoint..."
+			return m, func() tea.Msg {
+				if confirmation.preview == nil {
+					return checkpointResultMsg{runCheckpointCommand(m.session, confirmation.input)}
+				}
+				chk := m.session.Checkpointer().(agent.CheckpointPreviewer)
+				info, err := chk.RestorePreview(context.Background(), *confirmation.preview)
+				return checkpointResultMsg{checkpointRestored(m.session, info, err)}
+			}
+		case "up":
+			m.confirmRestore.offset = max(0, m.confirmRestore.offset-1)
+		case "down":
+			if m.confirmRestore.preview != nil {
+				m.confirmRestore.offset = min(m.confirmRestore.offset+1, len(m.confirmRestore.preview.Files))
+			}
+		}
+		return m, nil
+	}
+	if key, ok := msg.(tea.KeyMsg); ok && m.palette != nil {
+		switch key.Type {
+		case tea.KeyEsc, tea.KeyCtrlC, tea.KeyCtrlK:
+			m.palette = nil
+		case tea.KeyUp:
+			m.palette.cursor = max(0, m.palette.cursor-1)
+		case tea.KeyDown:
+			m.palette.cursor = max(0, min(len(m.palette.matches())-1, m.palette.cursor+1))
+		case tea.KeyEnter:
+			choices := m.palette.matches()
+			if len(choices) > 0 {
+				command := choices[m.palette.cursor].command
+				m.palette = nil
+				if m.busy() {
+					return m, nil
+				}
+				return m.runAction(command)
+			}
+		default:
+			m.palette.query = editSearch(m.palette.query, key)
+			m.palette.cursor = 0
+		}
+		return m, nil
+	}
+	if discovery, ok := msg.(modelDiscoveryMsg); ok {
+		if m.wizard != nil && discovery.wizard == m.wizard && discovery.request == m.wizard.discoveryRequest {
+			m.wizard.applyDiscovery(discovery)
+		}
+		return m, nil
+	}
 	if m.wizard != nil {
 		switch msg := msg.(type) {
 		case tea.WindowSizeMsg:
@@ -514,6 +708,12 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				} else if m.setupRequired {
 					m.items = append(m.items, systemMessage{text: "Setup skipped. Type /settings to configure a model, or /models to switch provider."})
 				}
+				picker := m.modelPicker
+				m.modelPicker = nil
+				if m.wizard.Step != wizardStepDone {
+					m.modelPicker = picker
+				}
+				m.wizard.cancelDiscovery()
 				m.wizard = nil
 				m.textarea.Focus()
 				m.updateViewportContent()
@@ -534,12 +734,13 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case tea.KeyMsg:
 			selectedID, done, cmd := m.sessionPicker.Update(msg)
 			if done {
-				m.sessionPicker = nil
 				if selectedID != "" {
 					if err := m.resumeSession(selectedID); err != nil {
-						m.items = append(m.items, errorMessage{text: fmt.Sprintf("Failed to resume session: %v", err)})
+						m.sessionPicker.status = agentText("Could not resume: " + err.Error())
+						return m, nil
 					}
 				}
+				m.sessionPicker = nil
 				m.textarea.Focus()
 				m.updateViewportContent()
 				return m, cmd
@@ -551,7 +752,6 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	var (
 		tiCmd tea.Cmd
 		vpCmd tea.Cmd
-		spCmd tea.Cmd
 		cmds  []tea.Cmd
 	)
 
@@ -560,10 +760,10 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		followTail := m.ready && m.viewport.AtBottom()
 		m.width = msg.Width
 		m.height = msg.Height
-		m.renderer.SetWidth(msg.Width - 4)
+		m.renderer.SetWidth(max(1, msg.Width-4))
 
 		inputHeight := min(3, max(1, msg.Height-2))
-		viewportHeight := max(1, msg.Height-inputHeight-1)
+		viewportHeight := max(0, msg.Height-inputHeight-1)
 		if msg.Height >= 20 {
 			viewportHeight = msg.Height - 7
 		}
@@ -585,15 +785,13 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case tea.KeyMsg:
 		if m.pendingApproval != nil {
+			if msg.Paste && !m.enteringFeedback {
+				return m, nil
+			}
 			if m.enteringFeedback {
 				if msg.Type == tea.KeyEnter {
 					fb := m.feedbackText
-					_ = m.session.Respond(m.pendingApproval.ID, agent.DecisionDenyWithFeedback, fb)
-					m.enteringFeedback = false
-					m.feedbackText = ""
-					m.pendingApproval = nil
-					m.textarea.Focus()
-					m.updateViewportContent()
+					m.respond(agent.DecisionDenyWithFeedback, fb)
 					return m, nil
 				}
 				if msg.Type == tea.KeyEsc || msg.Type == tea.KeyCtrlC {
@@ -604,16 +802,16 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				}
 				if msg.Type == tea.KeyBackspace {
 					if len(m.feedbackText) > 0 {
-						m.feedbackText = m.feedbackText[:len(m.feedbackText)-1]
+						runes := []rune(m.feedbackText)
+						m.feedbackText = string(runes[:len(runes)-1])
 						m.updateViewportContent()
 					}
 					return m, nil
 				}
 				if msg.Type == tea.KeyRunes {
-					if len(m.feedbackText) < 500 {
-						m.feedbackText += string(msg.Runes)
-						m.updateViewportContent()
-					}
+					feedback := []rune(m.feedbackText + StripANSI(string(msg.Runes)))
+					m.feedbackText = string(feedback[:min(500, len(feedback))])
+					m.updateViewportContent()
 					return m, nil
 				}
 				return m, nil
@@ -622,11 +820,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if m.previewingAlwaysAllow != "" {
 				switch msg.String() {
 				case "y", "Y":
-					_ = m.session.Respond(m.pendingApproval.ID, agent.DecisionAlwaysAllow)
-					m.previewingAlwaysAllow = ""
-					m.pendingApproval = nil
-					m.textarea.Focus()
-					m.updateViewportContent()
+					m.respond(agent.DecisionAlwaysAllow)
 					return m, nil
 				case "n", "N", "esc", "ctrl+c":
 					m.previewingAlwaysAllow = ""
@@ -639,17 +833,11 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 			switch msg.String() {
 			case "y", "Y":
-				_ = m.session.Respond(m.pendingApproval.ID, agent.DecisionAllow)
-				m.pendingApproval = nil
-				m.textarea.Focus()
-				m.updateViewportContent()
+				m.respond(agent.DecisionAllow)
 				return m, nil
 			case "a":
 				if !m.pendingApproval.IsDangerous && !m.pendingApproval.IsProtected {
-					_ = m.session.Respond(m.pendingApproval.ID, agent.DecisionAllowSession)
-					m.pendingApproval = nil
-					m.textarea.Focus()
-					m.updateViewportContent()
+					m.respond(agent.DecisionAllowSession)
 					return m, nil
 				}
 				return m, nil
@@ -669,10 +857,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				}
 				return m, nil
 			case "n", "N", "d", "D":
-				_ = m.session.Respond(m.pendingApproval.ID, agent.DecisionDeny)
-				m.pendingApproval = nil
-				m.textarea.Focus()
-				m.updateViewportContent()
+				m.respond(agent.DecisionDeny)
 				return m, nil
 			case "f", "F":
 				m.enteringFeedback = true
@@ -688,10 +873,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				// do that while an approval card is open (F-023).
 				return m, nil
 			case "ctrl+c", "esc":
-				_ = m.session.Respond(m.pendingApproval.ID, agent.DecisionDeny)
-				m.pendingApproval = nil
-				m.textarea.Focus()
-				m.updateViewportContent()
+				m.respond(agent.DecisionDeny)
 				return m, nil
 			case "up", "down", "pgup", "pgdown":
 				m.viewport, vpCmd = m.viewport.Update(msg)
@@ -701,12 +883,12 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 		}
 
-		if msg.Type == tea.KeyTab && strings.TrimSpace(m.textarea.Value()) == "" {
+		if msg.Type == tea.KeyTab && !m.busy() && strings.TrimSpace(m.textarea.Value()) == "" {
 			m.cyclePermissionMode()
 			m.updateViewportContent()
 			return m, nil
 		}
-		if choices := m.slashChoices(); len(choices) > 0 {
+		if choices := m.slashChoices(); len(choices) > 0 && !msg.Alt {
 			switch msg.Type {
 			case tea.KeyUp:
 				m.slashCursor = max(0, m.slashCursor-1)
@@ -718,7 +900,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.slashDismissed = true
 				return m, nil
 			case tea.KeyTab:
-				m.textarea.SetValue(choices[min(m.slashCursor, len(choices)-1)])
+				m.textarea.SetValue(choices[min(m.slashCursor, len(choices)-1)].command)
 				m.textarea.CursorEnd()
 				m.slashCursor = 0
 				return m, nil
@@ -726,8 +908,28 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 
 		switch msg.Type {
+		case tea.KeyCtrlK:
+			if !m.busy() {
+				m.palette = &commandPalette{}
+			}
+			return m, nil
+		case tea.KeyCtrlJ:
+			m.textarea.InsertString("\n")
+			return m, nil
+		case tea.KeyUp, tea.KeyDown:
+			if msg.Alt {
+				m.recallPrompt(msg.Type == tea.KeyUp)
+				return m, nil
+			}
+		case tea.KeyPgUp, tea.KeyPgDown:
+			m.viewport, vpCmd = m.viewport.Update(msg)
+			return m, vpCmd
 		case tea.KeyCtrlC:
 			if m.checkpointPending {
+				return m, nil
+			}
+			if m.isStreaming || m.turnPending {
+				m.stopTurn()
 				return m, nil
 			}
 			if m.ctrlCPressed {
@@ -735,9 +937,6 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				return m, tea.Quit
 			}
 			m.ctrlCPressed = true
-			if m.isStreaming {
-				m.session.Cancel()
-			}
 			cmds = append(cmds, tea.Tick(1500*time.Millisecond, func(time.Time) tea.Msg {
 				return resetCtrlCMsg{}
 			}))
@@ -749,16 +948,8 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 
 		case tea.KeyEsc:
-			if m.isStreaming {
-				m.session.Cancel()
-				m.isStreaming = false
-				m.activityLabel = "Interrupted"
-				if m.currentResponse != "" {
-					rendered, _ := m.renderer.Render(m.currentResponse + "\n\n*[Interrupted]*")
-					m.items = append(m.items, assistantMessage{rendered: rendered})
-					m.currentResponse = ""
-					m.updateViewportContent()
-				}
+			if m.isStreaming || m.turnPending {
+				m.stopTurn()
 				return m, nil
 			}
 
@@ -773,327 +964,27 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				return m, nil
 			}
 			if choices := m.slashChoices(); len(choices) > 0 {
-				input = choices[min(m.slashCursor, len(choices)-1)]
+				input = choices[min(m.slashCursor, len(choices)-1)].command
 			}
 			m.slashCursor, m.slashDismissed = 0, false
-			shownInput := agent.RedactSecrets(input)
+			shownInput := agentText(input)
 
-			if input == "/policy" || strings.HasPrefix(input, "/policy") {
-				m.items = append(m.items, userMessage{text: shownInput})
+			if !m.literalInput && strings.HasPrefix(input, "/") && !strings.Contains(input, "\n") {
 				m.textarea.Reset()
-				ps := m.session.PolicySet()
-				if ps == nil {
-					m.items = append(m.items, systemMessage{text: "No policy files configured."})
-				} else {
-					var sb strings.Builder
-					sb.WriteString("Active Policy Rules:\n\n")
-					if len(ps.UserRules) > 0 {
-						sb.WriteString("User Rules (~/.forge/policy.json):\n")
-						for _, r := range ps.UserRules {
-							fmt.Fprintf(&sb, "  • [%s] %s\n", r.Action, r.Raw)
-						}
-						sb.WriteString("\n")
-					} else {
-						sb.WriteString("User Rules: none\n\n")
-					}
-					if len(ps.ProjectRules) > 0 {
-						sb.WriteString("Project Rules (<workspace>/.forge/policy.json):\n")
-						for _, r := range ps.ProjectRules {
-							fmt.Fprintf(&sb, "  • [%s] %s\n", r.Action, r.Raw)
-						}
-						sb.WriteString("\n")
-					} else {
-						sb.WriteString("Project Rules: none\n\n")
-					}
-					if len(ps.Warnings) > 0 {
-						sb.WriteString("Warnings:\n")
-						for _, w := range ps.Warnings {
-							fmt.Fprintf(&sb, "  ⚠ %s\n", w)
-						}
-					}
-					m.items = append(m.items, systemMessage{text: strings.TrimSpace(sb.String())})
-				}
-				m.updateViewportContent()
-				return m, nil
-			}
-
-			if input == "/mode" || strings.HasPrefix(input, "/mode ") {
-				parts := strings.Fields(input)
-				if len(parts) == 1 {
-					m.cyclePermissionMode()
-				} else {
-					targetMode := permission.Mode(strings.ToLower(parts[1]))
-					if targetMode == permission.ModeYOLO {
-						m.items = append(m.items, errorMessage{text: "yolo mode can only be enabled at startup via --yolo"})
-						m.textarea.Reset()
-						m.updateViewportContent()
-						return m, nil
-					}
-					if targetMode == permission.ModeDefault || targetMode == permission.ModeAcceptEdits || targetMode == permission.ModePlan {
-						m.session.SetMode(targetMode)
-					}
-				}
-				m.items = append(m.items, userMessage{text: shownInput})
-				m.textarea.Reset()
-				m.updateViewportContent()
-				return m, nil
-			}
-
-			if input == "/checkpoints" || input == "/undo" || strings.Fields(input)[0] == "/restore" {
-				m.items = append(m.items, userMessage{text: shownInput})
-				m.textarea.Reset()
-				m.checkpointPending = true
-				m.activityLabel = "Working with checkpoints..."
-				m.updateViewportContent()
-				return m, checkpointCommand(m.session, input)
-			}
-
-			if input == "/models" {
-				m.items = append(m.items, userMessage{text: shownInput})
-				m.textarea.Reset()
-				m.openModelPicker(false, "")
-				return m, nil
-			}
-
-			if input == "/model" || strings.HasPrefix(input, "/model ") {
-				m.items = append(m.items, userMessage{text: shownInput})
-				m.textarea.Reset()
-				parts := strings.Fields(input)
-				if len(parts) == 1 {
-					userCfg, _ := config.Load(config.LoadOptions{})
-					savedCW := "unknown"
-					savedPIn := "unknown"
-					savedPOut := "unknown"
-					key := config.ModelKey(m.providerName, m.modelName)
-					if userCfg.Models != nil {
-						if entry, ok := userCfg.Models[key]; ok {
-							if entry.ContextWindow > 0 {
-								savedCW = fmt.Sprintf("%d tokens", entry.ContextWindow)
-							}
-							if entry.PriceIn > 0 {
-								savedPIn = fmt.Sprintf("$%.2f / M tokens", entry.PriceIn)
-							}
-							if entry.PriceOut > 0 {
-								savedPOut = fmt.Sprintf("$%.2f / M tokens", entry.PriceOut)
-							}
-						}
-					}
-					msg := fmt.Sprintf("Active model: %s (provider: %s)\nSaved context window: %s\nSaved input price: %s\nSaved output price: %s",
-						m.modelName, m.providerName, savedCW, savedPIn, savedPOut)
-					msg += "\nType /model <id> and use the exact model ID from your provider."
-					m.items = append(m.items, systemMessage{text: msg})
-				} else {
-					targetModel := parts[1]
-					targetWindow, price, err := m.modelMetadata(m.providerName, targetModel, nil)
-					if err != nil {
-						m.items = append(m.items, errorMessage{text: "Could not load model settings: " + err.Error()})
-						m.updateViewportContent()
-						return m, nil
-					}
-					u := m.session.ContextUsage()
-					approxTokens := u.Used
-					if approxTokens == 0 {
-						approxTokens = m.contextUsage.Used
-					}
-					if approxTokens == 0 {
-						approxTokens = m.usage.InputTokens + m.usage.OutputTokens
-					}
-					forced := len(parts) > 2 && parts[2] == "--force"
-					if targetWindow > 0 {
-						if approxTokens > targetWindow {
-							m.items = append(m.items, errorMessage{text: fmt.Sprintf("Cannot switch to model %q: current conversation (~%d tokens) exceeds model context window (%d tokens).", targetModel, approxTokens, targetWindow)})
-							m.updateViewportContent()
-							return m, nil
-						}
-						if approxTokens > targetWindow*8/10 && !forced && m.pendingModelSwitch != targetModel {
-							m.pendingModelSwitch = targetModel
-							m.items = append(m.items, systemMessage{text: fmt.Sprintf("Warning: current conversation (~%d tokens) exceeds 80%% of %s's window (%d tokens).\nRun /compact first to compact context, or type /model %s --force to switch anyway.", approxTokens, targetModel, targetWindow, targetModel)})
-							m.updateViewportContent()
-							return m, nil
-						}
-					}
-					if err := m.switchModel(m.providerName, targetModel, targetWindow, price); err != nil {
-						m.items = append(m.items, errorMessage{text: "Could not switch model: " + err.Error()})
-					} else {
-						m.items = append(m.items, systemMessage{text: fmt.Sprintf("Switched active model to %s.", targetModel)})
-					}
-				}
-				m.updateViewportContent()
-				return m, nil
-			}
-
-			if input == "/compact" || strings.HasPrefix(input, "/compact ") {
-				m.items = append(m.items, userMessage{text: shownInput})
-				m.textarea.Reset()
-				focus := strings.TrimSpace(strings.TrimPrefix(input, "/compact"))
-				m.manualCompaction = true
-				m.activityLabel = "Compacting context..."
-				m.isStreaming = true
-				m.updateViewportContent()
-				go func() {
-					_ = m.session.Compact(context.Background(), focus)
-				}()
-				return m, nil
-			}
-
-			if input == "/cost" {
-				m.items = append(m.items, userMessage{text: shownInput})
-				m.textarea.Reset()
-				u := m.session.Usage()
-				var sb strings.Builder
-				sb.WriteString("Session Usage & Cost:\n")
-				fmt.Fprintf(&sb, "• Input Tokens:      %d\n", u.InputTokens)
-				fmt.Fprintf(&sb, "• Output Tokens:     %d\n", u.OutputTokens)
-				if u.CompactionTokens > 0 || u.UnpricedCompactions > 0 {
-					fmt.Fprintf(&sb, "• Compaction Tokens: %d\n", u.CompactionTokens)
-					fmt.Fprintf(&sb, "• Compaction Cost:   %s\n", agent.FormatCost(u.CompactionCost, u.UnpricedCompactions > 0))
-				}
-				fmt.Fprintf(&sb, "• Total Tokens:      %d\n", u.InputTokens+u.OutputTokens)
-				fmt.Fprintf(&sb, "• Total Cost:        %s\n", agent.FormatCost(u.Cost, u.UnpricedCalls > 0 || m.price.Source == "unknown"))
-				if m.maxCostBudget > 0 {
-					remaining := agent.FormatCost(max(0, m.maxCostBudget-m.runCost), m.runCostUnknown)
-					fmt.Fprintf(&sb, "• Cost Budget:       $%.2f (remaining: %s)\n", m.maxCostBudget, remaining)
-				}
-				if m.maxTokensBudget > 0 {
-					rem := max(0, m.maxTokensBudget-m.runTokens)
-					fmt.Fprintf(&sb, "• Token Budget:      %d (remaining: %d)\n", m.maxTokensBudget, rem)
-				}
-				m.items = append(m.items, systemMessage{text: strings.TrimSpace(sb.String())})
-				m.updateViewportContent()
-				return m, nil
-			}
-
-			if input == "/budget" || strings.HasPrefix(input, "/budget ") {
-				m.items = append(m.items, userMessage{text: shownInput})
-				m.textarea.Reset()
-				parts := strings.Fields(input)
-				if len(parts) == 1 {
-					m.items = append(m.items, systemMessage{text: "Usage: /budget <usd-amount or token-count> (e.g. /budget $5.00 or /budget 100000)"})
-				} else {
-					arg := strings.TrimPrefix(parts[1], "$")
-					if val, err := strconv.ParseFloat(arg, 64); err == nil {
-						cost, tokens := val, 0
-						if val > 1000 && !strings.Contains(parts[1], ".") && !strings.HasPrefix(parts[1], "$") {
-							cost, tokens = 0, int(val)
-						}
-						if err := m.session.SetBudget(cost, tokens); err != nil {
-							m.items = append(m.items, errorMessage{text: err.Error()})
-						} else if tokens > 0 {
-							m.maxTokensBudget = tokens
-							m.items = append(m.items, systemMessage{text: fmt.Sprintf("Token budget set to %d tokens for this session.", tokens)})
-						} else {
-							m.maxCostBudget = cost
-							m.items = append(m.items, systemMessage{text: fmt.Sprintf("Cost budget set to $%.2f for this session.", cost)})
-						}
-					} else {
-						m.items = append(m.items, errorMessage{text: fmt.Sprintf("Invalid budget amount %q", parts[1])})
-					}
-				}
-				m.updateViewportContent()
-				return m, nil
-			}
-
-			if input == "/resume" || input == "/sessions" || strings.HasPrefix(input, "/resume ") {
-				m.items = append(m.items, userMessage{text: shownInput})
-				m.textarea.Reset()
-				parts := strings.Fields(input)
-				if m.store == nil || m.noSession {
-					m.items = append(m.items, errorMessage{text: "Session storage is unavailable."})
-				} else if len(parts) > 1 {
-					if err := m.resumeSession(parts[1]); err != nil {
-						m.items = append(m.items, errorMessage{text: fmt.Sprintf("Failed to resume session: %v", err)})
-					}
-				} else {
-					list, err := m.store.ListSessions(context.Background(), session.CanonicalWorkspace(m.workspaceRoot), false)
-					if err != nil {
-						m.items = append(m.items, errorMessage{text: fmt.Sprintf("failed to list sessions: %v", err)})
-					} else {
-						m.sessionPicker = NewSessionPicker(list)
-					}
-				}
-				m.updateViewportContent()
-				return m, nil
-			}
-
-			if strings.HasPrefix(input, "/provider") {
-				m.items = append(m.items, userMessage{text: shownInput})
-				m.textarea.Reset()
-				parts := strings.Fields(input)
-				if len(parts) == 1 {
-					var sb strings.Builder
-					sb.WriteString("Supported Providers:\n")
-					for _, p := range []string{"anthropic", "openai", "gemini", "ollama", "lmstudio"} {
-						marker := "  "
-						if p == m.providerName {
-							marker = "• [active] "
-						}
-						fmt.Fprintf(&sb, "%s%s\n", marker, p)
-					}
-					sb.WriteString("\nUse /provider <name> to pick a saved model, or /provider <name> <model ID> to switch directly.")
-					m.items = append(m.items, systemMessage{text: sb.String()})
-				} else if len(parts) == 2 {
-					m.openModelPicker(false, strings.ToLower(parts[1]))
-				} else {
-					targetProvider := strings.ToLower(parts[1])
-					targetModel := parts[2]
-					window, price, err := m.modelMetadata(targetProvider, targetModel, nil)
-					if err == nil {
-						err = m.switchModel(targetProvider, targetModel, window, price)
-					}
-					if err != nil {
-						m.items = append(m.items, errorMessage{text: "Could not switch provider: " + err.Error()})
-					} else {
-						m.items = append(m.items, systemMessage{text: fmt.Sprintf("Using %s/%s.", targetProvider, targetModel)})
-					}
-				}
-				m.updateViewportContent()
-				return m, nil
-			}
-
-			if input == "/settings" {
-				m.items = append(m.items, userMessage{text: shownInput})
-				m.textarea.Reset()
-				m.openModelPicker(true, "")
-				return m, nil
-			}
-
-			if strings.HasPrefix(input, "/auth") {
-				m.items = append(m.items, userMessage{text: shownInput})
-				m.textarea.Reset()
-				mgr := credentials.NewManager(nil)
-				providers := []string{"anthropic", "openai", "gemini", "ollama", "lmstudio"}
-				var sb strings.Builder
-				sb.WriteString("Provider Authentication Status:\n")
-				for _, p := range providers {
-					if p == "ollama" || p == "lmstudio" {
-						fmt.Fprintf(&sb, "• %-10s: ready (local server, no key needed)\n", p)
-						continue
-					}
-					res := mgr.Resolve(p)
-					if res.Source != credentials.SourceNone && res.Key != "" {
-						fmt.Fprintf(&sb, "• %-10s: authenticated (%s, masked: %s)\n", p, res.Source, credentials.MaskKey(res.Key))
-					} else {
-						fmt.Fprintf(&sb, "• %-10s: unconfigured (type /settings to add a key)\n", p)
-					}
-				}
-				m.items = append(m.items, systemMessage{text: sb.String()})
-				m.updateViewportContent()
-				return m, nil
+				return m.runAction(input)
 			}
 
 			if m.setupRequired {
-				m.textarea.Reset()
 				m.items = append(m.items, systemMessage{text: "Choose a model before sending a message."})
 				m.SetWizard(NewWizardState())
 				m.updateViewportContent()
 				return m, nil
 			}
 
-			m.items = append(m.items, userMessage{text: shownInput})
-			m.textarea.Reset()
+			m.pendingModelSwitch = ""
 			m.isStreaming = true
 			if m.providerName == "ollama" || m.providerName == "lmstudio" {
-				m.activityLabel = "Loading model..."
+				m.activityLabel = "Loading local model..."
 			} else {
 				m.activityLabel = "Thinking..."
 			}
@@ -1103,39 +994,68 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if m.store != nil && !m.noSession {
 				if err := m.store.UpdateSessionModel(context.Background(), m.session.ID(), m.providerName, m.modelName); err != nil {
 					m.isStreaming = false
-					m.activityLabel = "Ready"
+					m.activityLabel = "Error"
 					m.items = append(m.items, errorMessage{text: "Could not save the active model for this session: " + err.Error()})
 					m.updateViewportContent()
 					return m, nil
 				}
-				msgID := fmt.Sprintf("msg_%d_u", time.Now().UnixNano())
-				_ = m.store.SaveMessage(context.Background(), session.MessageRecord{
-					ID:        msgID,
-					SessionID: m.session.ID(),
-					Role:      "user",
-					Content:   input,
-					CreatedAt: time.Now(),
-				})
-				_ = m.store.UpdateSessionTitle(context.Background(), m.session.ID(), input)
 			}
 
 			if err := m.session.Send(context.Background(), input); err != nil {
 				m.isStreaming = false
+				m.activityLabel = "Error"
 				m.items = append(m.items, errorMessage{text: "Send error: " + err.Error()})
 				m.updateViewportContent()
 			} else {
 				m.turnPending = true
+				m.items = append(m.items, userMessage{text: shownInput})
+				m.updateViewportContent()
+				if m.store != nil && !m.noSession {
+					if err := m.store.UpdateSessionTitle(context.Background(), m.session.ID(), input); err != nil {
+						m.items = append(m.items, errorMessage{text: "Could not save the session title: " + err.Error()})
+						m.updateViewportContent()
+					}
+				}
+				m.textarea.Reset()
+				m.literalInput = false
+				m.promptHistory = append(m.promptHistory, shownInput)
+				if len(m.promptHistory) > 50 {
+					m.promptHistory = m.promptHistory[1:]
+				}
+				m.historyIndex = len(m.promptHistory)
+				m.historyDraft = ""
 			}
 			return m, nil
+		}
+
+	case compactResultMsg:
+		if m.manualCompaction {
+			m.finishCompaction(msg.err)
 		}
 
 	case resetCtrlCMsg:
 		m.ctrlCPressed = false
 
+	case restorePreviewMsg:
+		m.checkpointPending = false
+		m.activityLabel = "Ready"
+		if msg.err != nil {
+			m.items = append(m.items, errorMessage{text: "Could not preview checkpoint: " + msg.err.Error()})
+			m.updateViewportContent()
+		} else {
+			m.confirmRestore = &restoreConfirmation{input: msg.input, preview: &msg.preview}
+		}
+
 	case checkpointResultMsg:
 		m.checkpointPending = false
 		m.activityLabel = "Ready"
 		m.items = append(m.items, msg.item)
+		m.updateViewportContent()
+
+	case reviewResultMsg:
+		m.checkpointPending = false
+		m.activityLabel = "Ready"
+		m.items = append(m.items, systemMessage(msg))
 		m.updateViewportContent()
 
 	case renderTickMsg:
@@ -1149,7 +1069,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.isStreaming = true
 			if ev.Token != nil {
 				m.currentResponse += ev.Token.Text
-				if m.activityLabel == "Thinking..." || m.activityLabel == "Loading model..." || m.activityLabel == "Ready" {
+				if m.activityLabel == "Thinking..." || m.activityLabel == "Loading local model..." || m.activityLabel == "Ready" {
 					m.activityLabel = "Writing..."
 				}
 				if !m.renderPending {
@@ -1171,31 +1091,12 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				if m.currentResponse != "" {
 					rendered, _ := m.renderer.Render(m.currentResponse)
 					m.items = append(m.items, assistantMessage{rendered: rendered})
-					if m.store != nil && !m.noSession {
-						asstMsgID := fmt.Sprintf("msg_%d_a", time.Now().UnixNano())
-						_ = m.store.SaveMessage(context.Background(), session.MessageRecord{
-							ID:        asstMsgID,
-							SessionID: m.session.ID(),
-							Role:      "assistant",
-							Content:   m.currentResponse,
-							CreatedAt: time.Now(),
-						})
-					}
 					m.currentResponse = ""
 				}
 				tc := NewToolCard(ev.ToolStart.ID, ev.ToolStart.Name, ev.ToolStart.Input)
 				m.toolCards[tc.ID] = tc
 				m.items = append(m.items, toolMessage{card: tc})
 				m.activityLabel = fmt.Sprintf("Running %s...", tc.Name)
-				if m.store != nil && !m.noSession {
-					_ = m.store.SaveToolCall(context.Background(), session.ToolCallRecord{
-						ID:        ev.ToolStart.ID,
-						Name:      ev.ToolStart.Name,
-						Input:     ev.ToolStart.Input,
-						Status:    "running",
-						CreatedAt: time.Now(),
-					})
-				}
 				m.updateViewportContent()
 			}
 
@@ -1216,7 +1117,10 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					if len(tc.Output) > tools.MaxBashOutputBytes {
 						tc.Output = tools.TruncateHeadTail(tc.Output, tools.MaxBashOutputBytes, tools.HeadBashBytes, tools.TailBashBytes)
 					}
-					m.updateViewportContent()
+					if (m.toolsExpanded || tc.Name == "bash") && !m.renderPending {
+						m.renderPending = true
+						cmds = append(cmds, tea.Tick(40*time.Millisecond, func(time.Time) tea.Msg { return renderTickMsg{} }))
+					}
 				}
 			}
 
@@ -1232,22 +1136,17 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 						tc.Output = ev.ToolDone.Error
 					}
 					m.activityLabel = "Thinking..."
-					if m.store != nil && !m.noSession {
-						_ = m.store.SaveToolCall(context.Background(), session.ToolCallRecord{
-							ID:         ev.ToolDone.ID,
-							Status:     string(ev.ToolDone.Status),
-							Output:     tc.Output,
-							DurationMs: ev.ToolDone.DurationMs,
-						})
-					}
 					m.updateViewportContent()
 				}
 			}
 
 		case agent.EventApprovalRequested:
-			if ev.Approval != nil {
+			if ev.Approval != nil && !m.stopping {
 				m.pendingApproval = ev.Approval
-				m.showApprovalDiff = true
+				if tc := m.toolCards[ev.Approval.ID]; tc != nil {
+					tc.Diff = ev.Approval.Diff
+				}
+				m.showApprovalDiff = false
 				m.activityLabel = "Awaiting approval..."
 				m.textarea.Blur()
 				m.updateViewportContent()
@@ -1290,12 +1189,20 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.updateViewportContent()
 			}
 
-		case agent.EventCompactionFinished:
-			if m.manualCompaction {
-				m.manualCompaction = false
-				m.isStreaming = false
-				m.activityLabel = "Ready"
+		case agent.EventManualCompactionDone:
+			if !m.manualCompaction {
+				break
+			}
+			if ev.Done != nil && ev.Done.Reason == "cancelled" {
+				m.finishCompaction(context.Canceled)
+			} else if ev.Err != nil {
+				m.finishCompaction(errors.New(ev.Err.Message))
 			} else {
+				m.finishCompaction(nil)
+			}
+
+		case agent.EventCompactionFinished:
+			if !m.manualCompaction && m.turnPending {
 				m.activityLabel = "Thinking..."
 			}
 			if ev.CompactionDone != nil {
@@ -1305,7 +1212,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 						formatTokenCount(ev.CompactionDone.TokensAfter),
 					)
 					m.items = append(m.items, systemMessage{text: line})
-				} else if ev.CompactionDone.Error != "" {
+				} else if ev.CompactionDone.Error != "" && !m.manualCompaction {
 					m.items = append(m.items, errorMessage{text: fmt.Sprintf("Compaction failed: %s", ev.CompactionDone.Error)})
 				}
 				m.updateViewportContent()
@@ -1314,9 +1221,17 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case agent.EventDone:
 			m.isStreaming = false
 			m.turnPending = false
+			m.stopping = false
+			m.enteringFeedback, m.previewingAlwaysAllow, m.feedbackText = false, "", ""
 			m.pendingApproval = nil
 			m.textarea.Focus()
 			m.activityLabel = "Ready"
+			if ev.Done != nil && ev.Done.Reason == "completed" {
+				m.activityLabel = "Completed"
+			}
+			if ev.Done != nil && ev.Done.Reason == "cancelled" {
+				m.activityLabel = "Interrupted"
+			}
 			if ev.Done != nil && ev.Done.Reason == "budget_exceeded" {
 				m.activityLabel = "Budget exceeded"
 				if m.runCostUnknown && m.maxCostBudget > 0 {
@@ -1331,16 +1246,6 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				}
 				rendered, _ := m.renderer.Render(m.currentResponse)
 				m.items = append(m.items, assistantMessage{rendered: rendered})
-				if m.store != nil && !m.noSession {
-					asstMsgID := fmt.Sprintf("msg_%d_a", time.Now().UnixNano())
-					_ = m.store.SaveMessage(context.Background(), session.MessageRecord{
-						ID:        asstMsgID,
-						SessionID: m.session.ID(),
-						Role:      "assistant",
-						Content:   m.currentResponse,
-						CreatedAt: time.Now(),
-					})
-				}
 				m.currentResponse = ""
 			}
 			m.updateViewportContent()
@@ -1354,9 +1259,16 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case agent.EventError:
 			m.isStreaming = false
 			m.turnPending = false
+			m.stopping = false
+			m.enteringFeedback, m.previewingAlwaysAllow, m.feedbackText = false, "", ""
 			m.pendingApproval = nil
 			m.textarea.Focus()
 			m.activityLabel = "Error"
+			if m.currentResponse != "" {
+				rendered, _ := m.renderer.Render(m.currentResponse)
+				m.items = append(m.items, assistantMessage{rendered: rendered})
+				m.currentResponse = ""
+			}
 			code := "error"
 			errMsg := "unknown error"
 			guidance := ""
@@ -1376,18 +1288,34 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	}
 
 	previousInput := m.textarea.Value()
-	m.textarea, tiCmd = m.textarea.Update(msg)
+	if key, ok := msg.(tea.KeyMsg); ok && key.Paste {
+		m.textarea.InsertString(strings.ReplaceAll(StripANSI(string(key.Runes)), "\r\n", "\n"))
+		m.literalInput = true
+	} else {
+		m.textarea, tiCmd = m.textarea.Update(msg)
+	}
+	if m.textarea.Value() == "" {
+		m.literalInput = false
+	}
 	if m.textarea.Value() != previousInput {
 		m.slashCursor, m.slashDismissed = 0, false
 	}
-	m.viewport, vpCmd = m.viewport.Update(msg)
-	m.spinner, spCmd = m.spinner.Update(msg)
-	cmds = append(cmds, tiCmd, vpCmd, spCmd)
+	if _, editing := msg.(tea.KeyMsg); !editing {
+		m.viewport, vpCmd = m.viewport.Update(msg)
+	}
+	cmds = append(cmds, tiCmd, vpCmd)
 
 	return m, tea.Batch(cmds...)
 }
 
 type checkpointResultMsg struct{ item messageItem }
+
+func (m Model) startCheckpoint(input string) (Model, tea.Cmd) {
+	m.checkpointPending = true
+	m.activityLabel = "Working with checkpoints..."
+	m.updateViewportContent()
+	return m, checkpointCommand(m.session, input)
+}
 
 func checkpointCommand(s agent.Session, input string) tea.Cmd {
 	return func() tea.Msg { return checkpointResultMsg{runCheckpointCommand(s, input)} }
@@ -1410,7 +1338,7 @@ func runCheckpointCommand(s agent.Session, input string) messageItem {
 		var sb strings.Builder
 		sb.WriteString("Checkpoints (newest first):\n")
 		for _, cp := range list {
-			fmt.Fprintf(&sb, "• [%s] %s (%s)\n", cp.ID, cp.Message, cp.Timestamp.Format("15:04:05"))
+			fmt.Fprintf(&sb, "• [%s] %s (%s)\n", cp.ID, cp.Message, cp.Timestamp.Format("Jan 02 15:04"))
 		}
 		sb.WriteString("\nUse /restore <id> or /undo to revert files.")
 		return checkpointMessage{text: sb.String()}
@@ -1437,11 +1365,16 @@ func runCheckpointCommand(s agent.Session, input string) messageItem {
 	if err != nil {
 		return errorMessage{text: fmt.Sprintf("restore failed: %v", err)}
 	}
-	if input == "/undo" {
-		_ = s.UncompactAfter(target.Timestamp)
-		return checkpointMessage{text: fmt.Sprintf("Restored workspace to checkpoint %s (%s)", info.ID, target.Message)}
+	return checkpointRestored(s, info, nil)
+}
+
+func checkpointRestored(s agent.Session, info agent.CheckpointInfo, err error) messageItem {
+	if err != nil {
+		return errorMessage{text: "Restore failed: " + err.Error()}
 	}
-	_ = s.UncompactAfter(info.Timestamp)
+	if err := s.UncompactAfter(info.Timestamp); err != nil {
+		return errorMessage{text: fmt.Sprintf("Restored workspace to checkpoint %s, but could not restore context compaction state: %v", info.ID, err)}
+	}
 	return checkpointMessage{text: fmt.Sprintf("Restored workspace to checkpoint %s", info.ID)}
 }
 
@@ -1466,8 +1399,7 @@ func (m *Model) updateViewportContent() {
 	}
 
 	if len(m.items) == 0 && m.currentResponse == "" && m.pendingApproval == nil {
-		modeStr := string(m.session.Mode())
-		banner := renderWelcomeBanner(renderWidth, m.viewport.Height, m.version, m.providerName, m.modelName, modeStr, m.branch, m.styles)
+		banner := renderWelcomeBanner(renderWidth, m.viewport.Height, m.version, m.workspaceRoot, m.setupRequired, m.styles)
 		if notice := renderSecurityNotices(m.securityNotices, m.styles); notice != "" {
 			banner += "\n\n" + notice
 		}
@@ -1487,8 +1419,8 @@ func (m *Model) updateViewportContent() {
 		if fullText.Len() > 0 {
 			fullText.WriteString("\n\n")
 		}
-		rendered, _ := m.renderer.Render(m.currentResponse)
-		fullText.WriteString(ansi.Hardwrap(rendered, renderWidth, false))
+		rendered := agentText(m.currentResponse)
+		fullText.WriteString(ansi.Hardwrap((assistantMessage{rendered: rendered}).render(renderWidth, false, m.styles), renderWidth, false))
 	}
 
 	if m.pendingApproval != nil {
@@ -1501,7 +1433,7 @@ func (m *Model) updateViewportContent() {
 		} else if m.previewingAlwaysAllow != "" {
 			card = RenderAlwaysAllowPreviewCard(m.previewingAlwaysAllow, renderWidth, m.styles)
 		} else {
-			modeStr := string(m.session.Mode())
+			modeStr := string(m.displayMode())
 			card = RenderApprovalCard(m.pendingApproval, modeStr, m.showApprovalDiff, renderWidth, m.styles)
 		}
 		fullText.WriteString(card)
@@ -1509,7 +1441,7 @@ func (m *Model) updateViewportContent() {
 
 	wasBottom := m.viewport.AtBottom()
 	m.viewport.SetContent(fullText.String())
-	if wasBottom || m.isStreaming {
+	if wasBottom {
 		m.viewport.GotoBottom()
 	}
 }
@@ -1517,7 +1449,7 @@ func (m *Model) updateViewportContent() {
 func (m Model) View() string {
 	width := max(1, m.width)
 	yolo := ""
-	if m.session != nil && m.session.Mode() == permission.ModeYOLO {
+	if m.session != nil && m.displayMode() == permission.ModeYOLO {
 		label := "YOLO"
 		if width >= 34 {
 			label = "[! YOLO: AUTO-APPROVE ENABLED]"
@@ -1531,7 +1463,11 @@ func (m Model) View() string {
 		modalHeight--
 	}
 	var modal string
-	if m.wizard != nil {
+	if m.confirmRestore != nil {
+		modal = m.confirmRestore.render(width, modalHeight, m.styles)
+	} else if m.palette != nil {
+		modal = m.palette.render(width, modalHeight, m.styles)
+	} else if m.wizard != nil {
 		modal = m.wizard.Render(width, m.styles)
 	} else if m.modelPicker != nil {
 		modal = m.modelPicker.render(width, modalHeight, m.styles)
@@ -1591,7 +1527,7 @@ func (m Model) View() string {
 
 	var modeInfo string
 	if yolo == "" {
-		modeInfo = fmt.Sprintf("[%s] ", m.session.Mode())
+		modeInfo = fmt.Sprintf("[%s] ", m.displayMode())
 	}
 	if m.providerName == "mock" && m.modelName == "demo" {
 		modeInfo += "[Demo] "
@@ -1599,7 +1535,7 @@ func (m Model) View() string {
 
 	branchInfo := ""
 	if m.branch != "" && m.width >= 80 {
-		branchInfo = fmt.Sprintf("git:%s%s", m.branch, sep)
+		branchInfo = fmt.Sprintf("git:%s%s", agentText(m.branch), sep)
 	}
 
 	ctxStr := "ctx ?"
@@ -1618,16 +1554,27 @@ func (m Model) View() string {
 		budgetInfo = fmt.Sprintf("%s%s/%s tok", sep, formatTokenCount(m.runTokens), formatTokenCount(m.maxTokensBudget))
 	}
 
-	if m.isStreaming || m.checkpointPending {
-		status = fmt.Sprintf("%s%s%s%s%s%s %s", modeInfo, providerInfo, branchInfo, ctxStr, sep, m.spinner.View(), m.activityLabel)
+	if m.busy() {
+		label := m.activityLabel
+		if m.stopping {
+			label = "Stopping..."
+		}
+		status = m.styles.ActivityLabel.Render(label) + sep + providerInfo + modeInfo + branchInfo + ctxStr
 	} else if m.ctrlCPressed {
 		status = m.styles.ErrorText.Render("Press Ctrl+C again to quit")
 	} else {
-		if m.width < 70 {
-			status = m.styles.StatusBar.Render(fmt.Sprintf("%s%s%s%s%s%d/%d%s%s", modeInfo, m.modelName, sep, ctxStr, sep, m.usage.InputTokens, m.usage.OutputTokens, costInfo, budgetInfo))
-		} else {
-			status = m.styles.StatusBar.Render(fmt.Sprintf("%s%s%s%s%s%s%stokens: %d in / %d out%s%s", modeInfo, providerInfo, branchInfo, ctxStr, sep, m.activityLabel, sep, m.usage.InputTokens, m.usage.OutputTokens, costInfo, budgetInfo))
+		label := m.activityLabel
+		if m.setupRequired {
+			label = "Setup required"
 		}
+		status = strings.TrimSpace(label + sep + providerInfo + modeInfo + branchInfo + ctxStr)
+		if m.width >= 100 && m.workspaceRoot != "" {
+			status += sep + agentText(filepath.Base(m.workspaceRoot))
+		}
+		if m.usage.InputTokens+m.usage.OutputTokens > 0 && m.width >= 80 {
+			status += fmt.Sprintf("%stokens: %d in / %d out%s", sep, m.usage.InputTokens, m.usage.OutputTokens, costInfo)
+		}
+		status = m.styles.StatusBar.Render(status + budgetInfo)
 	}
 
 	status = truncateVisual(status, width)
@@ -1651,9 +1598,13 @@ func (m Model) View() string {
 		if yolo != "" {
 			return yolo
 		}
-		return input
+		return strings.SplitN(input, "\n", 2)[0]
 	}
+	input = strings.Join(strings.Split(input, "\n")[:min(max(1, m.height-1), strings.Count(input, "\n")+1)], "\n")
 	if m.height == 2 {
+		return status + "\n" + strings.SplitN(input, "\n", 2)[0]
+	}
+	if viewport.Height == 0 {
 		return status + "\n" + input
 	}
 	if m.height < 20 {
@@ -1670,10 +1621,14 @@ func (m Model) View() string {
 		toolToggle = "Ctrl+O: collapse"
 	}
 	var help string
-	if m.width < 60 {
-		help = m.styles.HelpText.Render("Enter: send · Tab: mode · Esc: cancel · Ctrl+C: quit")
+	if m.pendingApproval != nil {
+		help = m.styles.HelpText.Render("Approval required · PgUp/PgDn details · Esc deny")
+	} else if m.isStreaming {
+		help = m.styles.HelpText.Render("Esc stop · PgUp/PgDn transcript · Ctrl+O tool output")
+	} else if m.width < 60 {
+		help = m.styles.HelpText.Render("Ctrl+K commands · Enter send · Ctrl+J newline")
 	} else {
-		help = m.styles.HelpText.Render(fmt.Sprintf("Enter: send · Alt+Enter: newline · Tab: mode · Esc: cancel · %s · Ctrl+C: quit", toolToggle))
+		help = m.styles.HelpText.Render(fmt.Sprintf("Ctrl+K commands · Enter send · Ctrl+J newline · %s", toolToggle))
 	}
 	if isDumbTerminal() {
 		help = strings.ReplaceAll(help, "·", "|")

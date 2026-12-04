@@ -55,6 +55,10 @@ type CompactionStore interface {
 	SaveCompaction(ctx context.Context, c CompactionRecord) error
 }
 
+type HistoryStore interface {
+	SaveHistory(context.Context, string, llm.Message, string, ToolFinishedPayload) error
+}
+
 // Session is the whole contract between the engine and any frontend (SPEC §6.3).
 // A future remote (daemon) implementation can satisfy it unchanged.
 type Session interface {
@@ -103,7 +107,7 @@ type ResumeState struct {
 	ID            string
 	History       []llm.Message
 	Compactions   []CompactionRecord
-	Provider      llm.Provider
+	Provider      llm.Provider // nil keeps the current provider, window, and price
 	ContextWindow int
 	Price         llm.PriceInfo
 	Usage         Usage
@@ -122,6 +126,16 @@ type Checkpointer interface {
 	Create(ctx context.Context, message string) (CheckpointInfo, error)
 	Restore(ctx context.Context, id string) (CheckpointInfo, error)
 	List(ctx context.Context, limit int) ([]CheckpointInfo, error)
+}
+
+type RestorePreview struct {
+	Target, WorkspaceTree string
+	Files                 []string
+}
+
+type CheckpointPreviewer interface {
+	PreviewRestore(context.Context, string) (RestorePreview, error)
+	RestorePreview(context.Context, RestorePreview) (CheckpointInfo, error)
 }
 
 type Config struct {

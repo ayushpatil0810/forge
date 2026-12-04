@@ -29,13 +29,16 @@ cp -r "$FIXTURE_DIR"/* "$TEMP_DIR/"
 
 cd "$TEMP_DIR"
 echo -e "\n==> Verifying initial test failure in $TEMP_DIR:"
-go test ./... || true
+if go test ./...; then
+    echo "Error: Expected the unmodified fixture tests to fail." >&2
+    exit 1
+fi
 echo "(Failure verified as expected)"
 
 FORGE_BIN="$REPO_ROOT/forge"
 if [ ! -f "$FORGE_BIN" ]; then
     echo "==> Building forge binary..."
-    go build -o "$FORGE_BIN" "$REPO_ROOT/cmd/forge"
+    (cd "$REPO_ROOT" && go build -o "$FORGE_BIN" ./cmd/forge)
 fi
 
 PROMPT="Tests are failing in this project. Use bash to run the tests, read the relevant files, fix the root cause with edit_file, and re-run the tests to confirm they pass."

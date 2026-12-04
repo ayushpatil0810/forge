@@ -1,14 +1,12 @@
 ╭──────────────────────────────────────────────────────────╮
 │                                                          │
 │  Resume session                                          │
+│  Search: _                                               │
 │                                                          │
-│  Use ↑/↓ to navigate, Enter to resume, Esc to cancel:    │
+│  ❯ Fix boundary condition in discount calculation · ...  │
+│    Refactor credential management store · anthropic/...  │
+│    Explore offline model performance · ollama/llama3...  │
 │                                                          │
-│  ❯ [s_1700000001_abcd] Fix boundary condition in dis...  │
-│    [s_1700000002_efgh] Refactor credential managemen...  │
-│    [s_1700000003_ijkl] Explore offline model perform...  │
-│                                                          │
-│  Tip: sessions are automatically restored with message   │
-│  history, tool cards, and undo state.                    │
+│  ↑/↓ move · Enter resume · Esc close                     │
 │                                                          │
 ╰──────────────────────────────────────────────────────────╯

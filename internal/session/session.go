@@ -108,11 +108,18 @@ func LoadResumedSession(ctx context.Context, store *Store, sessionID string) (*R
 	}
 
 	toolCallsMap := make(map[string][]ToolCallRecord)
+	toolStatuses := make(map[string]string)
 	for _, m := range msgs {
 		if m.Role == "assistant" {
 			tcs, err := store.GetToolCalls(ctx, m.ID)
-			if err == nil && len(tcs) > 0 {
+			if err != nil {
+				return nil, fmt.Errorf("loading tool calls: %w", err)
+			}
+			if len(tcs) > 0 {
 				toolCallsMap[m.ID] = tcs
+				for _, call := range tcs {
+					toolStatuses[call.ID] = call.Status
+				}
 			}
 		}
 	}
@@ -122,7 +129,10 @@ func LoadResumedSession(ctx context.Context, store *Store, sessionID string) (*R
 	if err != nil {
 		return nil, err
 	}
-	compactions, _ := store.GetCompactions(ctx, sessionID)
+	compactions, err := store.GetCompactions(ctx, sessionID)
+	if err != nil {
+		return nil, fmt.Errorf("loading context compactions: %w", err)
+	}
 
 	var total agent.Usage
 	for _, u := range usageList {
@@ -173,6 +183,7 @@ func LoadResumedSession(ctx context.Context, store *Store, sessionID string) (*R
 				Role:       llm.RoleTool,
 				Text:       m.Content,
 				ToolCallID: m.ToolCallID,
+				IsError:    toolStatuses[m.ToolCallID] != "" && toolStatuses[m.ToolCallID] != string(agent.ToolOK),
 			})
 		}
 	}

@@ -10,28 +10,21 @@ Set Height 750
 Set Theme "TokyoNight"
 Set Padding 16
 
-Type "forge --demo --demo-speed 1.0"
-Sleep 1s
+Type "./bin/forge --demo --demo-speed 0.1 --no-session"
 Enter
-
 Sleep 3s
-Type "Fix the failing test in this workspace"
-Sleep 1s
+Type "Fix the failing discount test."
 Enter
+Sleep 1s
 
-# Step 1: Initial analysis & failing test run
-Sleep 14s
-
-# Step 2: Diagnosing boundary error and inspecting code
-Sleep 10s
-
-# Step 3: Presenting diff and awaiting approval
-Sleep 12s
+# Approve the initial test and show the proposed edit.
 Type "y"
 Sleep 2s
+Type "e"
+Sleep 6s
 
-# Step 4: Re-running test and passing verification
-Sleep 10s
-
-# Step 5: Final explanation and review
+# Approve the edit and the test rerun.
+Type "y"
+Sleep 2s
+Type "y"
 Sleep 6s

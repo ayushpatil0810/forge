@@ -1,14 +1,12 @@
 ╭──────────────────────────────────────────────────────────────────────────────╮
 │                                                                              │
 │  Resume session                                                              │
+│  Search: _                                                                   │
 │                                                                              │
-│  Use ↑/↓ to navigate, Enter to resume, Esc to cancel:                        │
+│  ❯ Fix boundary condition in discount calculation · openai/gpt-4o · 8 me...  │
+│    Refactor credential management store · anthropic/claude-sonnet-5-5 · ...  │
+│    Explore offline model performance · ollama/llama3.3 · 4 messages · No...  │
 │                                                                              │
-│  ❯ [s_1700000001_abcd] Fix boundary condition in discount calculation (1...  │
-│    [s_1700000002_efgh] Refactor credential management store (11:30:00 | ...  │
-│    [s_1700000003_ijkl] Explore offline model performance (Nov 11 15:30 |...  │
-│                                                                              │
-│  Tip: sessions are automatically restored with message history, tool cards,  │
-│  and undo state.                                                             │
+│  ↑/↓ move · Enter resume · Esc close                                         │
 │                                                                              │
 ╰──────────────────────────────────────────────────────────────────────────────╯

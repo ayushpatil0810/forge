@@ -5,7 +5,7 @@ The implementation started from `main` at `2616059`. The production Go module us
 ## Implementation
 
 - `themes/` and `internal/tui/theme.go` define the Forge palettes and map them onto prompts, selections, status, tools, code, diffs, permissions, and checkpoints. Forge Dark is the default. `auto` detects the terminal background and chooses a Forge palette. Explicit legacy palettes and configuration precedence are preserved. The pinned Glamour version renders Chroma code fences in ANSI 256 colors. ANSI 16 retains code text and Markdown structure.
-- `internal/tui/` uses the approved ASCII banner from the kit in the startup viewport. The banner changes with available columns and rows. Provider setup, masked keys, saved models, session history, settings, and slash commands retain their existing entry points. The TUI displays checkpoint IDs and files from `CheckpointCreated`, request IDs and paths from `ApprovalRequested`, and results from the existing tool events. The diff preview shows up to 25 diff lines and reports when more lines are available.
+- `internal/tui/` displays the Forge ASCII banner at startup, with a compact anvil or plain wordmark when space is limited. Provider setup, masked keys, saved models, session history, settings, and slash commands retain their existing entry points. The TUI displays checkpoint IDs and files from `CheckpointCreated`, request IDs and paths from `ApprovalRequested`, and results from the existing tool events. The diff preview shows up to 25 diff lines and reports when more lines are available.
 - Enter submits or selects, Alt+Enter adds a newline, Ctrl+O toggles tools, and Esc cancels streaming or dismisses the active prompt. Tab cycles the permitted modes with an empty composer. The status remains explicit while YOLO is active, including when a picker or setup screen is open. Redirected invocations without a prompt exit with guidance to use `forge run`.
 - `README.md` uses the kit's light and dark banners. The release configuration includes those files so the archived README can resolve them locally. `website/` is a static landing page and documentation with a labeled browser-only simulation. Provider verification wording follows the current repository documentation.
 
@@ -13,7 +13,7 @@ The implementation started from `main` at `2616059`. The production Go module us
 
 | ID | Result | Evidence |
 | --- | --- | --- |
-| A01 | PASS | All 27 copied assets match their canonical files byte for byte. The TUI uses the kit's ASCII exports. |
+| A01 | PASS | All 27 copied assets match their canonical files byte for byte. The original TUI banner used the kit's ASCII exports. |
 | A02 | BLOCKED | The 16, 32, 64 and 256 px icons were inspected visually and ICO/ICNS files decoded. Native packaging checks need the target OS and an icon-bearing package. |
 | A03 | BLOCKED | Source-color contrast tests pass for text, selection, permission focus and diff pairs. Terminal emulator palette overrides need native checks. |
 | A04 | PASS | Theme loading and layered config tests cover Forge palettes, legacy names, optional themes, CLI flags, environment and saved config. |

@@ -1,6 +1,6 @@
 # Forge Demo Recording
 
-This directory contains assets and scripts for generating the Forge animated demonstration GIF using [Charm VHS](https://github.com/charmbracelet/vhs).
+[`demo.gif`](demo.gif) shows the scripted offline scenario captured from Forge’s Windows TUI. The demo replays provider responses and test output, and applies the edit to an actual disposable fixture.
 
 ## Recording the Demo
 
@@ -9,8 +9,9 @@ Run via Makefile:
 make demo-gif
 ```
 
-Or run `vhs` directly:
+Or build Forge and run [Charm VHS](https://github.com/charmbracelet/vhs) from the repository root:
 ```bash
+make build
 vhs docs/demo/demo.tape
 ```
 
@@ -27,7 +28,7 @@ Forge's `--demo` flag runs a deterministic simulation of the autonomous fix loop
 
 Example instant execution for verification:
 ```bash
-forge --demo --demo-speed 0 --yes
+forge --demo --demo-speed 0 --yes --no-session "Fix the failing discount test"
 ```
 
 ## Prerequisites

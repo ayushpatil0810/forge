@@ -111,7 +111,7 @@ func TestScripted50TurnConversation_CrossingTiers(t *testing.T) {
 		Tier1Threshold:     0.60,  // Tier 1 at 60% (12k tokens)
 		Tier2Threshold:     0.80,  // Tier 2 at 80% (16k tokens)
 		EmergencyThreshold: 0.95,
-		KeepRecentTurns:    6, // Verbatim preserve last 6 turns
+		KeepRecentTurns:    6,
 		SessionStore:       store,
 	})
 	defer s.Close()
@@ -162,7 +162,7 @@ func TestScripted50TurnConversation_CrossingTiers(t *testing.T) {
 		t.Fatalf("expected compacted model view to have fewer messages than full history (%d), got %d", len(fullHistory), len(modelView))
 	}
 
-	// 4. Verify the last 6 turns are kept verbatim in ModelView
+	// 4. Verify the last 6 turns retain their original prompt and response text.
 	// Find the 6th user message from the end in fullHistory
 	var fullUserIndices []int
 	for i, m := range fullHistory {
@@ -189,9 +189,15 @@ func TestScripted50TurnConversation_CrossingTiers(t *testing.T) {
 	if len(last6TurnsFull) != len(last6TurnsView) {
 		t.Fatalf("expected last 6 turns length to match: full=%d, view=%d", len(last6TurnsFull), len(last6TurnsView))
 	}
-	for i := range last6TurnsFull {
-		if last6TurnsFull[i].Role != last6TurnsView[i].Role || last6TurnsFull[i].Text != last6TurnsView[i].Text {
-			t.Fatalf("mismatch in verbatim turn %d: full=%+v, view=%+v", i, last6TurnsFull[i], last6TurnsView[i])
+	for i, want := range last6TurnsFull {
+		got := last6TurnsView[i]
+		// The summary can prefix the first retained prompt to preserve provider turn ordering.
+		if i == 0 && strings.HasPrefix(got.Text, "[Conversation summary, generated automatically from earlier turns.") &&
+			strings.HasSuffix(got.Text, "\n\n---\n[Original Prompt]: "+want.Text) {
+			got.Text = want.Text
+		}
+		if want.ID != got.ID || want.Role != got.Role || want.Text != got.Text {
+			t.Fatalf("retained message %d changed: full=%+v, view=%+v", i, want, got)
 		}
 	}
 

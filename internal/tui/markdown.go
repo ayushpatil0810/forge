@@ -46,6 +46,7 @@ func (m *MarkdownRenderer) Render(raw string) (string, error) {
 		return "", nil
 	}
 
+	raw = agentText(raw)
 	sanitized := closeIncompleteFences(raw)
 	profile, style := lipgloss.ColorProfile(), m.style
 	if isDumbTerminal() || m.theme.Name == "monochrome" || profile == termenv.Ascii {

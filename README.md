@@ -14,17 +14,25 @@
   <a href="https://github.com/ayushpatil0810/forge/actions"><img alt="Actions" src="https://img.shields.io/badge/CI-actions-41444D?style=flat-square"></a>
 </p>
 
-**Forge** is a fast, robust, terminal-first AI coding agent engineered in Go.
+**Forge** is an open-source terminal coding agent written in Go. Connect a provider with your own key or use a local model. Forge can inspect a workspace, preview file edits, run tests, and restore workspace files from checkpoints.
 
-It gives developers an autonomous programming partner directly in the terminal—capable of exploring codebases, editing files with diff previews, executing test suites in autonomous fix loops, and providing atomic undo checkpoints.
+[Download Forge](https://github.com/ayushpatil0810/forge/releases/latest) · [Installation and setup](#quickstart) · [Provider support](#provider-support-matrix)
+
+![Forge’s offline demo shows a failing discount test, the proposed one-line edit, and the passing result.](docs/demo/demo.gif)
+
+Try the scripted demo in a disposable workspace. It uses no API key.
+
+```sh
+forge --demo --no-session
+```
 
 ---
 
 ## Highlights
 
 - **Multi-Provider Architecture**: Hosted models from **OpenAI**, **Anthropic**, and **Google Gemini**, local models through **Ollama** and **LM Studio**, and an offline deterministic **Mock Replayer**.
-- **Shadow Git Checkpoints & Undo**: Automatic snapshot before mutating tool calls. Instant rollback via `/undo` or `forge undo` without touching user commit history.
-- **Autonomous Fix Loop**: Dispatches builds and test suites, isolates errors, inspects code, applies targeted edits, and re-verifies until tests pass.
+- **Shadow Git Checkpoints & Undo**: Snapshot workspace files before mutating tools. Review affected paths with `/undo` or `/restore`, then confirm the file restore.
+- **Fix Loop**: Inspect failures, preview targeted edits, and rerun verification within configured turn and budget limits.
 - **Safety First (`SEC-1`–`SEC-6`)**: Four permission policies (`ask`, `accept-edits`, `plan`, `yolo`), dangerous command interception, protected path enforcement (`.git/`, `.env*`, `.ssh/`), process-tree isolation, and zero project credentials.
 - **Interactive Terminal UI**: Bubble Tea TUI featuring live syntax rendering, colorized unified diff previews, real-time command streaming, and tool card toggling (`Ctrl+O`).
 - **Semantic Themes**: Forge Dark and Forge Light, existing colorways, automatic background detection, and monochrome fallback. See [theme selection](themes/README.md).
@@ -37,14 +45,14 @@ It gives developers an autonomous programming partner directly in the terminal�
 
 | Provider | Status | Live Verification |
 | :--- | :--- | :--- |
-| **OpenAI** | Production ready | **Verified live** (explore, edit, autonomous fix loop) |
+| **OpenAI** | Live-tested | Explore, edit, and fix-loop workflows verified on a live endpoint |
 | **Anthropic** | Implemented | Contract-tested; experimental, not live-verified |
 | **Google Gemini** | Implemented | Live chat smoke test passed with Gemini 2.5 Flash. Tool calls are contract-tested. |
 | **Ollama (Local)** | Local runtime | Contract-tested; zero-cost local open weights |
 | **LM Studio (Local)** | Local runtime | Live local chat passed against llama.cpp through the LM Studio adapter. The LM Studio app check is pending. |
-| **Mock Replayer** | Production ready | Verified in CI test suite |
+| **Mock Replayer** | Offline demo and testing | Deterministic demo and integration fixtures verified in CI |
 
-On first launch, type the model ID from your provider. Use `/models` to switch among models you have saved. See [docs/providers.md](docs/providers.md) and [docs/local-models.md](docs/local-models.md).
+On first launch, use `Ctrl+L` to discover models from the provider, or enter a model ID. Press `Ctrl+K` to search commands from chat. See [provider setup](docs/providers.md) and [local models](docs/local-models.md).
 
 ---
 
@@ -98,13 +106,13 @@ For detailed component designs and execution flowcharts, see [docs/architecture.
 
 #### Release archives
 
-Download the archive for your OS and architecture from the [Forge releases page](https://github.com/ayushpatil0810/forge/releases/latest). Forge v0.1.0 ships Linux and macOS tarballs and Windows ZIP files for both `amd64` and `arm64`.
+Download the archive for your OS and architecture from the [Forge releases page](https://github.com/ayushpatil0810/forge/releases/latest). Releases include Linux and macOS tarballs and Windows ZIP files for both `amd64` and `arm64`.
 
 Compare the archive's SHA-256 hash with its entry in `checksums.txt` before extracting it. Use `Get-FileHash <archive>` in PowerShell, `sha256sum <archive>` on Linux, or `shasum -a 256 <archive>` on macOS. From the extracted directory, run `.\forge.exe --version` on Windows or `./forge --version` on Linux and macOS.
 
 Foundry also ships a command named `forge`. If both are installed, use the executable's full path to select this Forge.
 
-Install Git 2.32 or newer and make it available on `PATH` for the offline fix-loop demo and for tools that change files. Forge uses Git for workspace checkpoints.
+Install Git 2.32 or newer and make it available on `PATH` to use workspace checkpoints.
 
 #### Build from Source
 Use Go 1.27.4 to match the release toolchain.
@@ -129,7 +137,7 @@ Forge opens setup when the provider or model is missing, or a hosted provider ne
 
 1. Choose a provider: Anthropic, OpenAI, Gemini, Ollama, or LM Studio.
 2. Paste an API key for a hosted provider. The key is stored in the OS keychain and is not written to a config file. Ollama and LM Studio do not ask for a key.
-3. Type the model ID you want to use, exactly as your provider publishes it, and press Enter.
+3. Press `Ctrl+L` to test the endpoint and discover models, or enter a model ID. Use `Tab` to edit the endpoint, `Ctrl+A` for context and pricing overrides, and Enter to save.
 
 You do not set an environment variable to open the app. If `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, or `GEMINI_API_KEY` is already set, that value is used instead of the saved key.
 
@@ -137,9 +145,13 @@ After setup, the chat screen is where you send messages. Use these commands to m
 
 | Command | What it does |
 | :--- | :--- |
-| `/settings` | Choose the provider again, replace the API key, and type a model ID. |
-| `/models` | Pick a saved model or add one. |
-| `/model <id>` | Switch to that model ID immediately. |
+| `/settings` | Configure providers, credentials, endpoints and the default model. |
+| `/models` | Search saved models and switch for this session. |
+| `/model <id>` | Switch to a model ID on the current provider. |
+| `/sessions` or `/new` | Search saved conversations or start a fresh one. |
+| `/diff` | Review recorded Forge edits and the staged Git patch. |
+| `/context` or `/compact` | Inspect estimated model context or summarize older turns. |
+| `/help` | See keyboard shortcuts, including `Ctrl+J` for a newline and `Esc` to interrupt. |
 
 `forge run "prompt"` and `forge "prompt"` do not open the setup screen. Run `forge` once to save a provider and model, or pass `--provider` and `--model`. Hosted providers also need a credential.
 
@@ -150,7 +162,7 @@ Run a scripted 60-second demonstration fixing a boundary condition bug (works wi
 ```bash
 forge --demo
 # Or run with instant speed for validation
-forge --demo --demo-speed 0 --yes
+forge --demo --demo-speed 0 --yes --no-session "Fix the failing discount test"
 ```
 
 #### Headless Mode (One-Shot & Automation)
@@ -170,7 +182,7 @@ Forge creates isolated shadow Git checkpoints before any tool mutates files. You
 # In TUI session:
 /checkpoints          # List recent checkpoints
 /undo                 # Roll back last agent turn
-/restore <id>         # Roll back to specific checkpoint
+/restore <id>         # Preview affected paths and confirm restore with y
 
 # From CLI:
 forge checkpoints list
@@ -256,26 +268,9 @@ For the complete schema, environment variables, local Ollama setup, and preceden
 
 ---
 
-## Status & Progress Matrix
+## Project status
 
-| Component | Status | Details |
-| :--- | :--- | :--- |
-| **Slice 0: Skeleton & CI** | `DONE` | Multi-OS CI, Makefile, linting, race-clean suite |
-| **Slice 1: Core Contracts** | `DONE` | `Session`, `Event` streaming, mock replayer, loop guards |
-| **Slice 2: Chat & Streaming** | `DONE` | Bubble Tea interactive TUI, markdown rendering |
-| **Slice 3: Read-Only Tools** | `DONE` | `read_file`, `list_dir`, `grep`, `glob`, prompt injection defenses |
-| **Slice 3b: Multi-Provider** | `DONE` | Live OpenAI and Gemini requests passed. Anthropic is contract-tested. |
-| **Slice 4: File Editing** | `DONE` | Exact string replacement (`edit_file`), unified diff review cards |
-| **Slice 5: Autonomous Fix Loop** | `DONE` | Native shell execution, process group kill, stall guard |
-| **Slice 6: Hardening & Release** | `DOING` | v0.1.0 shipped with six verified archives. A clean Linux install passed. Demo recording is deferred until the UI and branding revamp. |
-| **Slice 7: Checkpoints & Undo** | `DOING` | Shadow Git repo, atomic rollback, benchmarked on 10k files (awaiting live run) |
-| **Slice 8: Onboarding & Credentials** | `DOING` | First launch opens setup: provider, OS-keychain API key, and a model ID you type. `/settings` and `/models` reopen it (awaiting live run) |
-| **Slice 9: Sessions & Persistence** | `DOING` | SQLite persistence, crash-safety synthesis, resume CLI & picker, undo continuity (awaiting live run) |
-| **Slice 9a: Policy & Audit Log** | `DOING` | Layered policy files, tamper-evident audit log, secrets redaction (awaiting live run) |
-| **Desktop App (Wails)** | `PARKED` | Planned for Phase 2 |
-| **LSP Integration** | `PARKED` | Planned for Phase 2 |
-
----
+Forge is an early release. The [engineering roadmap](docs/PROGRESS.md) and [TUI redesign notes](docs/tui-redesign.md) track the current implementation and remaining work.
 
 ## Development & Testing
 
@@ -289,7 +284,7 @@ Run code linter:
 go vet ./...
 ```
 
-Test autonomous fix loop against sample fixtures:
+Test the fix loop against sample fixtures using the provider configured on your machine:
 ```powershell
 # PowerShell
 .\scripts\try-fixture.ps1 -Fixture boundary

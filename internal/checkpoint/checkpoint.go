@@ -366,6 +366,10 @@ func (m *Manager) createUnlocked(ctx context.Context, message string, preRestore
 // Restore restores workspace files to the specified checkpoint ID.
 // A pre-restore checkpoint is automatically taken first.
 func (m *Manager) Restore(ctx context.Context, id string) (*Checkpoint, error) {
+	return m.restore(ctx, id, "")
+}
+
+func (m *Manager) restore(ctx context.Context, id, expectedTree string) (*Checkpoint, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
@@ -383,13 +387,9 @@ func (m *Manager) Restore(ctx context.Context, id string) (*Checkpoint, error) {
 		return nil, fmt.Errorf("checkpoints disabled: %s", m.disableReason)
 	}
 
-	targetCommit, err := m.git(ctx, "rev-parse", "--verify", "--end-of-options", id+"^{commit}")
+	targetCommit, err := m.resolveCommit(ctx, id)
 	if err != nil {
-		// Try resolving short ID
-		targetCommit, err = m.git(ctx, "rev-parse", "--verify", "refs/forge/checkpoints/"+id+"^{commit}")
-		if err != nil {
-			return nil, fmt.Errorf("unknown checkpoint %q: %w", id, err)
-		}
+		return nil, err
 	}
 
 	targetTree, err := m.git(ctx, "rev-parse", targetCommit+"^{tree}")
@@ -422,6 +422,9 @@ func (m *Manager) Restore(ctx context.Context, id string) (*Checkpoint, error) {
 	preRestoreCP, err := m.createUnlocked(ctx, fmt.Sprintf("Pre-restore snapshot before reverting to %s", id), true)
 	if err != nil {
 		return nil, fmt.Errorf("creating pre-restore checkpoint: %w", err)
+	}
+	if expectedTree != "" && expectedTree != preRestoreCP.Tree {
+		return nil, fmt.Errorf("workspace files changed after preview. Open the checkpoint again to review the latest changes")
 	}
 	paths, err := m.gitOutput(ctx, nil, "ls-tree", "-r", "--name-only", "-z", preRestoreCP.Tree)
 	if err != nil {
@@ -467,6 +470,17 @@ func (m *Manager) Restore(ctx context.Context, id string) (*Checkpoint, error) {
 		Message:   "Restored to " + id,
 		Timestamp: ts,
 	}, nil
+}
+
+func (m *Manager) resolveCommit(ctx context.Context, id string) (string, error) {
+	commit, err := m.git(ctx, "rev-parse", "--verify", "--end-of-options", id+"^{commit}")
+	if err != nil {
+		commit, err = m.git(ctx, "rev-parse", "--verify", "--end-of-options", "refs/forge/checkpoints/"+id+"^{commit}")
+		if err != nil {
+			return "", fmt.Errorf("unknown checkpoint %q: %w", id, err)
+		}
+	}
+	return commit, nil
 }
 
 // List returns the recorded checkpoints, newest first.
